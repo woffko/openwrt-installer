@@ -1,61 +1,61 @@
-# OpenWrt x86_64 Installer — задание для Codex
+# OpenWrt x86_64 Installer — task for Codex
 
-## ЗАДАЧА
+## TASK
 
-Сделать MVP OpenWrt x86_64 installer, похожий по идее на pfSense installer, но минимальный.
+Create an MVP OpenWrt x86_64 installer, conceptually similar to the pfSense installer, but minimal.
 
-## Цель проекта
+## Project Goal
 
-Создать репозиторий `openwrt-x86-installer`, который собирает загрузочный OpenWrt-based USB/ISO installer для x86_64.
+Create a repository `openwrt-x86-installer` that builds a bootable OpenWrt-based USB/ISO installer for x86_64.
 
-Этот installer должен:
+This installer must:
 
-1. Загружаться с USB/ISO.
-2. Показывать shell wizard.
-3. Позволять выбрать целевой диск.
-4. Позволять выбрать LAN и WAN интерфейсы из списка найденных сетевых карт.
-5. Установить заранее собранный OpenWrt x86_64 образ на целевой диск.
+1. Boot from USB/ISO.
+2. Show a shell wizard.
+3. Allow selecting the target disk.
+4. Allow selecting LAN and WAN interfaces from a list of discovered network cards.
+5. Install a pre-built OpenWrt x86_64 image onto the target disk.
 
-Выбор пакетов пользователем пока **не нужен**. Пакеты фиксированные.
+User package selection is **not needed** at this time. Packages are fixed.
 
-## Главная архитектура
+## Main architecture
 
-1. Есть `installer image` — live OpenWrt, который загружается с USB/ISO.
-2. Внутри `installer image` лежит `payload image` — готовый OpenWrt x86_64 target image.
-3. Shell installer пишет `payload image` на выбранный SSD/NVMe/SATA диск.
-4. Installer расширяет rootfs на весь диск.
-5. Installer записывает в установленную систему выбранные LAN/WAN интерфейсы по MAC-адресам.
-6. Установленный OpenWrt на первом boot сам находит реальные имена интерфейсов по MAC и применяет UCI-конфигурацию.
-7. После reboot пользователь получает минимально рабочий router:
-   - LAN через `br-lan`.
+1. There is an `installer image` — a live OpenWrt that boots from USB/ISO.
+2. Inside the `installer image` lies a `payload image` — a ready-to-use OpenWrt x86_64 target image.
+3. The shell installer writes the `payload image` to the selected SSD/NVMe/SATA disk.
+4. The installer expands the rootfs to the entire disk.
+5. The installer records the selected LAN/WAN interfaces by MAC addresses into the installed system.
+6. The installed OpenWrt on the first boot independently finds the real interface names by MAC and applies the UCI configuration.
+7. After reboot, the user receives a minimally working router:
+   - LAN via `br-lan`.
    - LAN IP `192.168.1.1/24`.
-   - DHCP server на LAN.
+   - DHCP server on LAN.
    - WAN DHCP client.
    - WAN6 DHCPv6 client.
    - Firewall LAN → WAN.
-   - NAT на WAN.
-   - LuCI доступен с LAN.
+   - NAT on WAN.
+   - LuCI is accessible from LAN.
 
-## Важный принцип
+## Important principle
 
-Не полагаться на `eth0`/`eth1` напрямую.
+Do not rely on `eth0`/`eth1` directly.
 
-В live installer имена интерфейсов могут отличаться от имён после установки. Поэтому выбор LAN/WAN должен сохраняться по MAC-адресам.
+In the live installer, interface names may differ from names after installation. Therefore, the LAN/WAN selection must be saved by MAC addresses.
 
-Главный принцип:
+Main principle:
 
 ```text
-Installer выбирает LAN/WAN в live-системе,
-но установленная система применяет конфигурацию по MAC-адресам на первом boot.
+The installer selects LAN/WAN in the live system,
+but the installed system applies the configuration by MAC addresses on the first boot.
 ```
 
-`br-lan` создавать обязательно.
+Creating `br-lan` is mandatory.
 
 ---
 
-# 1. Требуемая структура репозитория
+# 1. Required repository structure
 
-Создать структуру:
+Create the structure:
 
 ```text
 openwrt-x86-installer/
@@ -99,14 +99,14 @@ openwrt-x86-installer/
 
 ---
 
-# 2. Сборочные артефакты
+# 2. Build artifacts
 
-После сборки должны получаться:
+After building, you should get:
 
 ```text
 output/
 ├── openwrt-x86-64-installer.img.gz
-├── openwrt-x86-64-installer.iso        optional, если удобно реализовать
+├── openwrt-x86-64-installer.iso        optional, if easy to implement
 ├── openwrt-x86-64-target.img.gz
 ├── manifest.json
 └── sha256sums.txt
@@ -120,15 +120,15 @@ generic
 ext4-combined-efi
 ```
 
-Причина: `ext4` проще расширять на весь диск через `parted` + `e2fsck` + `resize2fs`.
+Reason: `ext4` is easier to expand to the entire disk using `parted` + `e2fsck` + `resize2fs`.
 
-Позже можно добавить `squashfs-combined-efi`, но не в MVP.
+Later you can add `squashfs-combined-efi`, but not in the MVP.
 
 ---
 
 # 3. Makefile
 
-Сделать `Makefile`:
+Create a `Makefile`:
 
 ```makefile
 .PHONY: all target installer clean test shellcheck
@@ -156,9 +156,9 @@ clean:
 
 # 4. `packages-target.txt`
 
-Target image — это установленная система OpenWrt.
+The target image — is the installed OpenWrt system.
 
-Минимальный список пакетов:
+Minimal list of packages:
 
 ```text
 luci
@@ -186,7 +186,7 @@ curl
 wget-ssl
 ```
 
-Сетевые драйверы:
+Network drivers:
 
 ```text
 kmod-e1000
@@ -220,20 +220,20 @@ lsblk
 blkid
 ```
 
-Важно:
+Important:
 
-Некоторые `kmod`-пакеты могут отсутствовать в конкретной версии OpenWrt. Реализовать optional package handling:
+Some `kmod`-packages might be missing in a specific OpenWrt version. Implement optional package handling:
 
-- обязательные пакеты ломают сборку, если отсутствуют;
-- optional пакеты логируются как missing и пропускаются.
+- mandatory packages break the build if missing;
+- optional packages are logged as missing and skipped.
 
 ---
 
 # 5. `packages-installer.txt`
 
-Installer image — это live-система, с которой запускается установка.
+The installer image — is the live-system from which the installation is launched.
 
-Пакеты:
+Packages:
 
 ```text
 luci
@@ -297,22 +297,22 @@ tmux
 screen
 ```
 
-Сам installer script писать на POSIX/BusyBox `ash`, не требовать `bash`/`dialog`.
+Write the installer script itself in POSIX/BusyBox `ash`, do not require `bash`/`dialog`.
 
 ---
 
 # 6. `build-target.sh`
 
-Скрипт должен:
+The script must:
 
-1. Подготовить OpenWrt ImageBuilder или OpenWrt buildroot.
-2. Собрать x86/64 generic `ext4-combined-efi` image.
-3. Использовать `files-target/` как `FILES` overlay.
-4. Использовать `packages-target.txt`.
-5. Положить результат в `output/openwrt-x86-64-target.img.gz`.
-6. Сгенерировать sha256.
+1. Prepare the OpenWrt ImageBuilder or OpenWrt buildroot.
+2. Build the x86/64 generic `ext4-combined-efi` image.
+3. Use `files-target/` as the `FILES` overlay.
+4. Use `packages-target.txt`.
+5. Put the result in `output/openwrt-x86-64-target.img.gz`.
+6. Generate sha256.
 
-Пример логики:
+Example logic:
 
 ```sh
 TARGET="x86/64"
@@ -320,34 +320,34 @@ PROFILE="generic"
 IMAGE_TYPE="ext4-combined-efi"
 ```
 
-Скрипт должен быть аккуратный:
+The script must be robust:
 
 - `set -eu`
-- понятные ошибки
-- логирование шагов
-- проверка наличия нужных команд
-- `output` directory создаётся автоматически
+- clear errors
+- logging of steps
+- check for the presence of required commands
+- `output` directory is created automatically
 
 ---
 
 # 7. `build-installer.sh`
 
-Скрипт должен:
+The script must:
 
-1. Проверить, что target image уже собран.
-2. Скопировать target image в:
+1. Check that the target image is already built.
+2. Copy the target image to:
 
 ```text
 files-installer/usr/share/owrt-installer/target.img.gz
 ```
 
-3. Сгенерировать:
+3. Generate:
 
 ```text
 files-installer/usr/share/owrt-installer/manifest.json
 ```
 
-4. `manifest.json` должен содержать:
+4. `manifest.json` must contain:
    - `build_date`
    - `openwrt_version`
    - `target_arch`
@@ -357,11 +357,11 @@ files-installer/usr/share/owrt-installer/manifest.json
    - `payload_sha256`
    - `installer_version`
 
-5. Собрать installer image.
-6. Положить результат в `output/openwrt-x86-64-installer.img.gz`.
-7. Если удобно, дополнительно собрать ISO, но это optional.
+5. Build the installer image.
+6. Put the result in `output/openwrt-x86-64-installer.img.gz`.
+7. If convenient, optionally build an ISO, but this is optional.
 
-Пример `manifest.json`:
+Example `manifest.json`:
 
 ```json
 {
@@ -378,9 +378,9 @@ files-installer/usr/share/owrt-installer/manifest.json
 
 ---
 
-# 8. `/etc/banner` для installer
+# 8. `/etc/banner` for installer
 
-В `files-installer/etc/banner` добавить понятный текст:
+In `files-installer/etc/banner` add clear text:
 
 ```text
 OpenWrt x86 Installer
@@ -394,40 +394,40 @@ This installer will erase the selected target disk.
 
 ---
 
-# 9. Автозапуск installer
+# 9. Autostart installer
 
-В `files-installer/etc/inittab` installer запускается автоматически на `tty1`:
+In `files-installer/etc/inittab` the installer starts automatically on `tty1`:
 
 ```text
 tty1::respawn:/usr/libexec/owrt-installer-autostart
 ```
 
-Wrapper `files-installer/usr/libexec/owrt-installer-autostart` один раз запускает:
+The wrapper `files-installer/usr/libexec/owrt-installer-autostart` runs once:
 
 ```text
 owrt-install --autostart
 ```
 
-Перед запуском wrapper:
+Before launching the wrapper:
 
-- выставляет `TERM=linux`, если terminal не задан;
-- снижает kernel console loglevel до ошибок;
-- ждет, пока список block/net устройств перестанет меняться;
-- очищает `tty1`, чтобы первый экран installer не уехал из видимой области.
+- sets `TERM=linux` if the terminal is not set;
+- lowers the kernel console loglevel to errors;
+- waits until the list of block/net devices stops changing;
+- clears `tty1` so the first installer screen doesn't scroll out of view.
 
-После выхода из installer на `tty1` открывается обычный login. Serial-консоли остаются ручным входом.
+After exiting the installer, a normal login opens on `tty1`. Serial consoles remain manual entry.
 
 ---
 
-# 10. Главный installer script: `/usr/sbin/owrt-install`
+# 10. Main installer script: `/usr/sbin/owrt-install`
 
-Реализовать shell script:
+Implement shell script:
 
 ```text
 files-installer/usr/sbin/owrt-install
 ```
 
-Команды:
+Commands:
 
 ```text
 owrt-install
@@ -444,20 +444,20 @@ owrt-install --dry-run
 
 ---
 
-# 11. `owrt-install`: общий порядок работы
+# 11. `owrt-install`: general workflow
 
 Interactive mode:
 
-1. Показать заголовок и предупреждение.
-2. Проверить payload image.
-3. Проверить sha256 payload по `manifest.json`.
-4. Показать список target disks.
-5. Дать выбрать target disk.
-6. Показать список network interfaces.
-7. Дать выбрать LAN interface.
-8. Дать выбрать WAN interface.
-9. Запретить выбрать один и тот же интерфейс для LAN и WAN.
-10. Показать summary:
+1. Show the header and warning.
+2. Check the payload image.
+3. Check the payload sha256 against `manifest.json`.
+4. Show the list of target disks.
+5. Let select a target disk.
+6. Show the list of network interfaces.
+7. Let select a LAN interface.
+8. Let select a WAN interface.
+9. Forbid selecting the same interface for LAN and WAN.
+10. Show a summary:
     - target disk
     - LAN interface name
     - LAN MAC
@@ -467,25 +467,25 @@ Interactive mode:
     - WAN DHCP
     - WAN6 DHCPv6
     - NAT enabled
-11. Попросить exact confirmation:
+11. Request exact confirmation:
 
 ```text
 ERASE /dev/xxx
 ```
 
-12. Отключить swap.
-13. Unmount всех partitions выбранного target disk.
-14. Записать payload на диск.
+12. Disable swap.
+13. Unmount all partitions of the selected target disk.
+14. Write the payload to the disk.
 15. Reread partition table.
-16. Найти root partition.
-17. Расширить partition 2 до 100%.
-18. Выполнить `e2fsck` и `resize2fs`.
-19. Смонтировать root partition.
-20. Создать `/etc/owrt-installer/interface-map`.
-21. Создать `/etc/openwrt-installer-release`.
+16. Find the root partition.
+17. Expand partition 2 to 100%.
+18. Run `e2fsck` and `resize2fs`.
+19. Mount the root partition.
+20. Create `/etc/owrt-installer/interface-map`.
+21. Create `/etc/openwrt-installer-release`.
 22. Unmount.
 23. `sync`.
-24. Предложить:
+24. Offer:
 
 ```text
 [1] Reboot now
@@ -497,37 +497,37 @@ ERASE /dev/xxx
 
 # 12. `owrt-install`: safety requirements
 
-Критично:
+Critical:
 
-- Не разрешать установку без явного подтверждения.
-- Confirmation phrase должна быть точной:
+- Do not allow installation without explicit confirmation.
+- The confirmation phrase must be exact:
 
 ```text
 ERASE /dev/nvme0n1
 ```
 
-- По умолчанию не разрешать removable disks.
-- Если disk `removable=1`, ставить только с `--allow-removable`.
-- Не показывать partitions как target disks:
-  - показывать `/dev/sda`, но не `/dev/sda1`
-  - показывать `/dev/nvme0n1`, но не `/dev/nvme0n1p1`
-- Не давать выбрать текущий boot USB как target, если его можно определить.
-- Перед `dd` делать:
+- By default, do not allow removable disks.
+- If disk `removable=1`, install only with `--allow-removable`.
+- Do not show partitions as target disks:
+  - show `/dev/sda`, but not `/dev/sda1`
+  - show `/dev/nvme0n1`, but not `/dev/nvme0n1p1`
+- Do not allow selecting the current boot USB as a target, if it can be determined.
+- Before `dd`, execute:
 
 ```sh
 swapoff -a || true
 ```
 
-- Unmount всех mountpoints, принадлежащих target disk.
-- Если checksum не совпадает, installation abort.
-- Если LAN MAC или WAN MAC пустой, abort.
-- Если LAN MAC = WAN MAC, abort.
+- Unmount all mountpoints belonging to the target disk.
+- If the checksum does not match, abort installation.
+- If LAN MAC or WAN MAC is empty, abort.
+- If LAN MAC = WAN MAC, abort.
 
 ---
 
-# 13. Обнаружение дисков
+# 13. Disk discovery
 
-Искать диски:
+Search for disks:
 
 ```text
 /dev/sd[a-z]
@@ -537,18 +537,18 @@ swapoff -a || true
 /dev/mmcblk[0-9]
 ```
 
-Для каждого диска показать:
+For each disk, show:
 
 - number
 - path
 - size
 - model
-- serial, если доступен
+- serial, if available
 - removable
 - rotational
-- transport, если доступен
+- transport, if available
 
-Информацию брать из:
+Take information from:
 
 ```text
 /sys/block/<disk>/size
@@ -558,9 +558,9 @@ swapoff -a || true
 /sys/block/<disk>/queue/rotational
 ```
 
-Можно использовать `lsblk`, если доступен, но скрипт должен иметь fallback через `/sys`.
+You can use `lsblk` if available, but the script must have a fallback through `/sys`.
 
-Пример вывода:
+Example output:
 
 ```text
 Available target disks:
@@ -572,15 +572,15 @@ Available target disks:
 
 ---
 
-# 14. Обнаружение сетевых интерфейсов
+# 14. Network interface discovery
 
-Искать интерфейсы через:
+Search for interfaces through:
 
 ```text
 /sys/class/net/
 ```
 
-Исключить:
+Exclude:
 
 ```text
 lo
@@ -598,7 +598,7 @@ ip6tnl*
 sit*
 ```
 
-Для каждого интерфейса показать:
+For each interface, show:
 
 - number
 - name
@@ -606,9 +606,9 @@ sit*
 - driver
 - link state
 - speed
-- PCI path, если возможно
+- PCI path, if possible
 
-Функции:
+Functions:
 
 ```sh
 get_nic_mac() {
@@ -633,7 +633,7 @@ get_nic_link() {
 }
 ```
 
-Пример вывода:
+Example output:
 
 ```text
 Available network interfaces:
@@ -650,22 +650,22 @@ Select LAN interface:
 Select WAN interface:
 ```
 
-Правила:
+Rules:
 
-- LAN и WAN не могут быть одним интерфейсом.
-- Если найден только один интерфейс, network wizard невозможен; показать ошибку или предложить `--skip-network-wizard`.
-- Сначала показать список интерфейсов для выбора LAN.
-- Если найдено ровно два интерфейса, после выбора LAN автоматически назначить оставшийся интерфейс как WAN.
-- Если найдено больше двух интерфейсов, показать оставшиеся интерфейсы и запросить выбор WAN.
-- Запросить LAN IPv4/CIDR.
-- Запросить WAN mode: DHCP, PPPoE, static IPv4 или disabled.
-- Для PPPoE запросить username/password.
-- Для static WAN запросить IPv4/CIDR, gateway и DNS.
-- Если `--skip-network-wizard`, target остаётся с default network config.
+- LAN and WAN cannot be the same interface.
+- If only one interface is found, the network wizard is impossible; show an error or suggest `--skip-network-wizard`.
+- First, show the list of interfaces for selecting LAN.
+- If exactly two interfaces are found, after selecting LAN, automatically assign the remaining interface as WAN.
+- If more than two interfaces are found, show the remaining interfaces and request WAN selection.
+- Request LAN IPv4/CIDR.
+- Request WAN mode: DHCP, PPPoE, static IPv4, or disabled.
+- For PPPoE, request username/password.
+- For static WAN, request IPv4/CIDR, gateway, and DNS.
+- If `--skip-network-wizard`, the target remains with the default network config.
 
 ---
 
-# 15. Запись payload image
+# 15. Writing payload image
 
 Payload path:
 
@@ -679,7 +679,7 @@ Manifest path:
 /usr/share/owrt-installer/manifest.json
 ```
 
-Запись:
+Writing:
 
 ```sh
 gzip -dc "$PAYLOAD" | dd of="$TARGET" bs=16M conv=fsync status=progress
@@ -689,7 +689,7 @@ partprobe "$TARGET" || true
 sleep 2
 ```
 
-Если `status=progress` не поддерживается, сделать fallback:
+If `status=progress` is not supported, do a fallback:
 
 ```sh
 gzip -dc "$PAYLOAD" | dd of="$TARGET" bs=16M conv=fsync
@@ -697,11 +697,11 @@ gzip -dc "$PAYLOAD" | dd of="$TARGET" bs=16M conv=fsync
 
 ---
 
-# 16. Определение root partition
+# 16. Determining root partition
 
-Для `ext4-combined-efi` считать root partition = partition 2.
+For `ext4-combined-efi`, assume root partition = partition 2.
 
-Нужно правильно обработать имена:
+Names must be handled correctly:
 
 ```text
 disk=/dev/sda       root=/dev/sda2
@@ -711,21 +711,21 @@ disk=/dev/nvme0n1   root=/dev/nvme0n1p2
 disk=/dev/mmcblk0   root=/dev/mmcblk0p2
 ```
 
-Сделать helper:
+Make a helper:
 
 ```text
 get_partition_path "$disk" 2
 ```
 
-Если disk заканчивается на цифру, добавлять `p` перед номером partition.
+If the disk ends with a number, add `p` before the partition number.
 
 ---
 
-# 17. Расширение rootfs
+# 17. Expanding rootfs
 
-Для MVP поддерживать ext4 rootfs.
+For MVP, support ext4 rootfs.
 
-После записи образа:
+After writing the image:
 
 ```sh
 parted -s "$TARGET" resizepart 2 100%
@@ -736,36 +736,36 @@ resize2fs "$ROOTPART"
 sync
 ```
 
-Перед resize проверить filesystem:
+Before resize, check the filesystem:
 
 ```sh
 blkid -o value -s TYPE "$ROOTPART"
 ```
 
-Если `TYPE != ext4`:
+If `TYPE != ext4`:
 
-- не делать `resize2fs`
-- показать warning
-- для MVP лучше abort, потому что ожидается `ext4-combined-efi`
+- do not execute `resize2fs`
+- show a warning
+- for MVP it's better to abort, because `ext4-combined-efi` is expected
 
 ---
 
-# 18. Запись `interface-map` в установленную систему
+# 18. Writing `interface-map` to the installed system
 
-После resize:
+After resize:
 
 ```sh
 mkdir -p /mnt/target
 mount "$ROOTPART" /mnt/target
 ```
 
-Создать:
+Create:
 
 ```text
 /mnt/target/etc/owrt-installer/interface-map
 ```
 
-Содержимое:
+Content:
 
 ```sh
 LAN_MAC='xx:xx:xx:xx:xx:xx'
@@ -776,21 +776,21 @@ WAN_PROTO='dhcp'
 WAN6_PROTO='dhcpv6'
 ```
 
-MAC-адреса писать lowercase.
+Write MAC addresses in lowercase.
 
-Если `--skip-network-wizard`, `interface-map` не создавать.
+If `--skip-network-wizard`, do not create `interface-map`.
 
 ---
 
 # 19. Install marker
 
-Создать файл:
+Create file:
 
 ```text
 /mnt/target/etc/openwrt-installer-release
 ```
 
-Пример содержимого:
+Example content:
 
 ```text
 installed_by=openwrt-x86-installer
@@ -805,21 +805,21 @@ wan_mac=...
 
 ---
 
-# 20. First boot script в target: `98-installer-network`
+# 20. First boot script in target: `98-installer-network`
 
-Создать файл:
+Create file:
 
 ```text
 files-target/etc/uci-defaults/98-installer-network
 ```
 
-Назначение:
+Purpose:
 
-На первом boot установленного OpenWrt прочитать `/etc/owrt-installer/interface-map`, найти реальные имена интерфейсов по MAC-адресам, настроить `network`/`dhcp`/`firewall` через UCI.
+On the first boot of the installed OpenWrt, read `/etc/owrt-installer/interface-map`, find the real interface names by MAC addresses, configure `network`/`dhcp`/`firewall` via UCI.
 
-Важно: создавать `br-lan` обязательно, даже если LAN только один порт.
+Important: creating `br-lan` is mandatory, even if LAN is only one port.
 
-Скрипт:
+Script:
 
 ```sh
 #!/bin/sh
@@ -958,11 +958,11 @@ exit 0
 
 ---
 
-# 21. Важное замечание по firewall script
+# 21. Important note on firewall script
 
-Если в дефолтном OpenWrt firewall уже есть нужные zones, можно не удалять весь firewall, а аккуратно обновить существующие зоны по имени.
+If the default OpenWrt firewall already has the necessary zones, you don't need to delete the entire firewall; you can carefully update the existing zones by name.
 
-Лучше реализовать helper-функции:
+It is better to implement helper functions:
 
 ```text
 ensure_firewall_zone_lan()
@@ -970,62 +970,62 @@ ensure_firewall_zone_wan()
 ensure_lan_to_wan_forwarding()
 ```
 
-Но для MVP допустимо пересоздать firewall полностью, если это чистый target image.
+But for MVP, it is acceptable to recreate the firewall completely if it is a clean target image.
 
 ---
 
 # 22. `README.md`
 
-`README.md` должен описывать:
+`README.md` must describe:
 
-- Что делает проект.
-- Что это MVP.
-- Что поддерживается только x86_64.
-- Что installation стирает выбранный диск.
-- Как собрать:
+- What the project does.
+- That this is an MVP.
+- That only x86_64 is supported.
+- That the installation erases the selected disk.
+- How to build:
 
 ```sh
 make all
 ```
 
-- Как собрать только target:
+- How to build only the target:
 
 ```sh
 make target
 ```
 
-- Как собрать installer:
+- How to build the installer:
 
 ```sh
 make installer
 ```
 
-- Как записать installer USB:
+- How to write the installer USB:
 
 ```sh
 gzip -dc output/openwrt-x86-64-installer.img.gz | dd of=/dev/sdX bs=16M conv=fsync
 ```
 
-- Как загрузиться.
-- Как запустить:
+- How to boot.
+- How to run:
 
 ```sh
 owrt-install
 ```
 
-- Как проверить список дисков:
+- How to check the list of disks:
 
 ```sh
 owrt-install --list-disks
 ```
 
-- Как проверить список NIC:
+- How to check the list of NICs:
 
 ```sh
 owrt-install --list-nics
 ```
 
-- Как сделать unattended/minimal:
+- How to do an unattended/minimal install:
 
 ```sh
 owrt-install --target /dev/nvme0n1 \
@@ -1034,29 +1034,29 @@ owrt-install --target /dev/nvme0n1 \
   --yes-i-know-this-will-erase-data
 ```
 
-`README.md` должен явно предупреждать:
+`README.md` must explicitly warn:
 
-- выбранный диск будет полностью уничтожен;
-- не выбирать installer USB как target;
-- removable disks заблокированы по умолчанию.
+- the selected disk will be completely destroyed;
+- do not select the installer USB as the target;
+- removable disks are blocked by default.
 
 ---
 
 # 23. QEMU tests
 
-Сделать `test-qemu-uefi.sh`.
+Create `test-qemu-uefi.sh`.
 
-Сценарий:
+Scenario:
 
-1. Создать empty disk image:
+1. Create an empty disk image:
 
 ```sh
 qemu-img create -f qcow2 build/test-target.qcow2 4G
 ```
 
-2. Загрузить installer image через QEMU + OVMF.
-3. Подключить empty disk как virtio disk.
-4. По возможности автоматизировать запуск:
+2. Boot the installer image via QEMU + OVMF.
+3. Attach the empty disk as a virtio disk.
+4. If possible, automate the launch:
 
 ```sh
 owrt-install --target /dev/vda \
@@ -1065,45 +1065,45 @@ owrt-install --target /dev/vda \
   --yes-i-know-this-will-erase-data
 ```
 
-5. После установки загрузиться с `/dev/vda`.
-6. Проверить, что OpenWrt booted.
-7. Проверить, что `/etc/openwrt-installer-release` существует.
-8. Проверить, что rootfs расширен.
+5. After installation, boot from `/dev/vda`.
+6. Check that OpenWrt booted.
+7. Check that `/etc/openwrt-installer-release` exists.
+8. Check that the rootfs is expanded.
 
-Сделать `test-qemu-bios.sh`.
+Create `test-qemu-bios.sh`.
 
-То же самое, но legacy BIOS mode.
+Same thing, but legacy BIOS mode.
 
-Если полная автоматизация сложная, сделать scripts как semi-manual tests с понятными инструкциями.
+If full automation is difficult, make the scripts as semi-manual tests with clear instructions.
 
 ---
 
 # 24. Shell quality
 
-Требования к shell scripts:
+Requirements for shell scripts:
 
 - POSIX sh / BusyBox ash compatible.
-- `set -eu`, где возможно.
-- Не использовать bash-only features.
-- Все переменные в кавычках.
-- Аккуратная обработка ошибок.
-- Понятные сообщения пользователю.
-- Shellcheck clean, насколько возможно.
-- Логировать важные события через `logger -t owrt-installer`, если `logger` доступен.
+- `set -eu`, where possible.
+- Do not use bash-only features.
+- All variables in quotes.
+- Careful error handling.
+- Clear messages to the user.
+- Shellcheck clean, as much as possible.
+- Log important events via `logger -t owrt-installer`, if `logger` is available.
 
 ---
 
-# 25. Не делать в MVP
+# 25. What not to do in MVP
 
-Пока **не делать**:
+Do **not do** for now:
 
-- выбор пакетов пользователем
+- user package selection
 - web installer
 - LuCI wizard
 - PPPoE credentials wizard
 - VLAN wizard
 - multiple LAN ports
-- bridge всех невыбранных портов
+- bridge all unselected ports
 - automatic WAN detection
 - static WAN IP
 - Wi-Fi setup
@@ -1113,13 +1113,13 @@ owrt-install --target /dev/vda \
 - Secure Boot
 - ZFS/Btrfs
 - A/B partitions
-- unattended config file на USB
+- unattended config file on USB
 
 ---
 
-# 26. Будущая версия, но не сейчас
+# 26. Future version, but not now
 
-Архитектуру оставить такой, чтобы потом можно было добавить:
+Leave the architecture in a way that allows adding later:
 
 ```sh
 LAN_MACS='mac1 mac2 mac3'
@@ -1128,7 +1128,7 @@ WAN_USERNAME='...'
 WAN_PASSWORD='...'
 ```
 
-Также потом можно добавить:
+Also, later you can add:
 
 - VLAN interfaces
 - import backup config from USB
@@ -1140,7 +1140,7 @@ WAN_PASSWORD='...'
 /boot/owrt-installer.conf
 ```
 
-Пример будущего config:
+Example future config:
 
 ```ini
 target=/dev/nvme0n1
@@ -1154,44 +1154,44 @@ confirm_erase='YES'
 
 ---
 
-# 27. Definition of Done для MVP
+# 27. Definition of Done for MVP
 
-MVP считается готовым, если:
+The MVP is considered ready if:
 
-1. `make all` создаёт target image и installer image.
-2. Installer image загружается в QEMU.
-3. В installer доступна команда `owrt-install`.
-4. `owrt-install --list-disks` показывает диски.
-5. `owrt-install --list-nics` показывает сетевые интерфейсы.
-6. Interactive install позволяет выбрать disk, LAN, WAN.
-7. Installer не позволяет выбрать один интерфейс как LAN и WAN.
-8. Installer требует exact confirmation `ERASE /dev/xxx`.
-9. Installer пишет target image на диск.
-10. Installer расширяет ext4 rootfs на весь диск.
-11. Installer записывает `/etc/owrt-installer/interface-map` в установленную систему.
-12. После reboot установленный OpenWrt создаёт `br-lan`.
-13. LAN interface включён в `br-lan`.
-14. LAN получает `192.168.1.1/24`.
-15. DHCP server работает на LAN.
-16. WAN работает как DHCP client.
-17. WAN6 работает как DHCPv6 client.
-18. Firewall содержит `lan zone`, `wan zone`, NAT и forwarding `lan → wan`.
-19. LuCI доступен с LAN.
-20. `/etc/openwrt-installer-release` существует.
-21. README содержит инструкции по сборке, записи USB и установке.
+1. `make all` creates the target image and the installer image.
+2. The installer image boots in QEMU.
+3. The `owrt-install` command is available in the installer.
+4. `owrt-install --list-disks` shows the disks.
+5. `owrt-install --list-nics` shows the network interfaces.
+6. Interactive install allows selecting disk, LAN, WAN.
+7. The installer does not allow selecting the same interface as LAN and WAN.
+8. The installer requires exact confirmation `ERASE /dev/xxx`.
+9. The installer writes the target image to the disk.
+10. The installer expands the ext4 rootfs to the entire disk.
+11. The installer writes `/etc/owrt-installer/interface-map` to the installed system.
+12. After reboot, the installed OpenWrt creates `br-lan`.
+13. LAN interface is included in `br-lan`.
+14. LAN receives `192.168.1.1/24`.
+15. DHCP server runs on LAN.
+16. WAN works as DHCP client.
+17. WAN6 works as DHCPv6 client.
+18. Firewall contains `lan zone`, `wan zone`, NAT and forwarding `lan → wan`.
+19. LuCI is accessible from LAN.
+20. `/etc/openwrt-installer-release` exists.
+21. README contains instructions for building, writing to USB, and installation.
 
 ---
 
-# Финальное резюме для Codex
+# Final Summary for Codex
 
-Сделать минимальный, но безопасный OpenWrt x86_64 installer.
+Create a minimal, but safe OpenWrt x86_64 installer.
 
-Самое важное:
+Most important:
 
-1. Installer live image содержит готовый payload image.
-2. Installer пишет payload на выбранный диск.
-3. Installer расширяет ext4 rootfs.
-4. Installer даёт выбрать LAN/WAN.
-5. Выбор LAN/WAN сохраняется по MAC-адресам.
-6. Target OpenWrt на первом boot создаёт `br-lan`, настраивает LAN/WAN/DHCP/firewall/NAT.
-7. Не делать пока сложные features вроде PPPoE wizard, VLAN, web UI, backup import и выбора пакетов.
+1. The installer live image contains the ready payload image.
+2. The installer writes the payload to the selected disk.
+3. The installer expands the ext4 rootfs.
+4. The installer lets you select LAN/WAN.
+5. LAN/WAN selection is saved by MAC addresses.
+6. The target OpenWrt on the first boot creates `br-lan`, configures LAN/WAN/DHCP/firewall/NAT.
+7. Do not do complex features yet like PPPoE wizard, VLAN, web UI, backup import and package selection.

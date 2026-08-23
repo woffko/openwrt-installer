@@ -1,243 +1,243 @@
-# Краткий итог работ
+# Work Summary
 
-Дата фиксации: 2026-08-22.
+Record date: 2026-08-22.
 
-## Beta.3-dev Graphics И Single-Owner Serial
+## Beta.3-dev Graphics And Single-Owner Serial
 
-- Classic OpenWrt logo исправлен на block alignment: все строки используют
-  одну X-coordinate, рассчитанную по максимальной ширине ASCII-art. Сам block
-  теперь посимвольно совпадает со штатным OpenWrt `25.12.5` banner после одного
-  общего левого сдвига; над последней `t` остается ровно `__`.
-- GRUB включает ASCII PF2 font и BIOS VBE/UEFI GOP modules; normal entry
-  предпочитает `1024x768`, затем `800x600`, `auto` и console fallback. QEMU
-  BIOS и UEFI фактически выбрали `1280x800`, что выше минимального gate.
-- Добавлен четвёртый GRUB entry `OpenWrt x86 Installer (serial 115200 8N1)`.
-- `tty1`, `ttyS0` и `hvc0` используют atomic boot-lifetime owner lock. В
-  normal mode первый Enter получает installer; без input через 10 секунд
-  owner становится `tty1`. Проигравший TTY показывает read-only log mirror.
-- Serial owner всегда использует line UI без GPM. Отдельный serial entry
-  немедленно назначает `ttyS0`; второй installer после crash/respawn запрещён.
-- Fast broker fixtures, BIOS/UEFI graphics QEMU, headless serial dry-run с
-  whole-disk hash, forced serial GRUB entry, BIOS/UEFI CUSTOM_BUILD и mouse
-  matrix прошли на clean artifact commit `0db5282`. Полный ISO regression с
-  install/layout/Safe Upgrade/two-cycle sysupgrade/rescue/import также прошел
-  перед финальной двухсимвольной branding-only правкой.
-- VMware BIOS VM подтвердила исправленный logo и безопасный Cancel до записи
-  на диск. Она не предоставляет `fb0` и использует корректный `720x400` text
-  fallback; QEMU BIOS VBE и UEFI GOP фактически выбрали `1280x800`.
-- Финальный development ISO SHA-256: `dec9e1234cddb397a026d3d95171e9bff78d2413b1411284505f1b03760c0576`.
-  Release не публиковался.
+- Classic OpenWrt logo is fixed to block alignment: all lines use
+  the same X-coordinate, calculated by the maximum width of the ASCII-art. The block
+  itself now character-by-character matches the stock OpenWrt `25.12.5` banner after one
+  common left shift; exactly `__` remains above the last `t`.
+- GRUB includes ASCII PF2 font and BIOS VBE/UEFI GOP modules; normal entry
+  prefers `1024x768`, then `800x600`, `auto` and console fallback. QEMU
+  BIOS and UEFI actually selected `1280x800`, which is above the minimum gate.
+- Added a fourth GRUB entry `OpenWrt x86 Installer (serial 115200 8N1)`.
+- `tty1`, `ttyS0` and `hvc0` use an atomic boot-lifetime owner lock. In
+  normal mode the first Enter gets the installer; without input after 10 seconds
+  the owner becomes `tty1`. The losing TTY shows a read-only log mirror.
+- The serial owner always uses a line UI without GPM. A separate serial entry
+  immediately assigns `ttyS0`; a second installer after crash/respawn is forbidden.
+- Fast broker fixtures, BIOS/UEFI graphics QEMU, headless serial dry-run with
+  whole-disk hash, forced serial GRUB entry, BIOS/UEFI CUSTOM_BUILD and mouse
+  matrix passed on clean artifact commit `0db5282`. Full ISO regression with
+  install/layout/Safe Upgrade/two-cycle sysupgrade/rescue/import also passed
+  before the final two-character branding-only edit.
+- VMware BIOS VM confirmed the fixed logo and safe Cancel before writing
+  to disk. It does not provide `fb0` and uses the correct `720x400` text
+  fallback; QEMU BIOS VBE and UEFI GOP actually selected `1280x800`.
+- Final development ISO SHA-256: `dec9e1234cddb397a026d3d95171e9bff78d2413b1411284505f1b03760c0576`.
+  Release was not published.
 
-## Beta.2-dev CUSTOM_BUILD И Classic OpenWrt Banner
+## Beta.2-dev CUSTOM_BUILD And Classic OpenWrt Banner
 
-- Runtime `v1.0-beta.2-dev` добавляет `/CUSTOM_BUILD` в raw installer и hybrid
-  ISO, а также поиск direct `.img.gz` на removable USB/Ventoy и remastered ISO.
-- Custom image полностью и bounded копируется в private size-limited tmpfs;
-  source unmount выполняется до checksum/gzip/layout validation.
-- Проверяются optional sidecar SHA-256, полный gzip stream, bounded true
-  decompressed size, exact BIOS/UEFI MBR/GPT mode и ext4 combined geometry.
-  Custom source всегда остается unauthenticated и требует отдельного warning.
-- Локальный `whiptail 0.52.24-r4` поддерживает multiline backtitle, резервирует
-  logo rows и показывает классический OpenWrt ASCII banner с `WIRELESS FREEDOM`.
-- Пройдены fast smoke, полный ISO QEMU gate, отдельные BIOS/UEFI CUSTOM_BUILD
-  install/boot, mouse matrix и VMware `90x25` visual check. GitHub release для
-  этой development-итерации не публиковался.
+- Runtime `v1.0-beta.2-dev` adds `/CUSTOM_BUILD` to the raw installer and hybrid
+  ISO, as well as searching for direct `.img.gz` on removable USB/Ventoy and remastered ISO.
+- Custom image is fully and bounded copied into a private size-limited tmpfs;
+  source unmount is executed prior to checksum/gzip/layout validation.
+- Validates optional sidecar SHA-256, full gzip stream, bounded true
+  decompressed size, exact BIOS/UEFI MBR/GPT mode and ext4 combined geometry.
+  Custom source always remains unauthenticated and requires a separate warning.
+- Local `whiptail 0.52.24-r4` supports multiline backtitle, reserves
+  logo rows and displays the classic OpenWrt ASCII banner with `WIRELESS FREEDOM`.
+- Passed fast smoke, full ISO QEMU gate, separate BIOS/UEFI CUSTOM_BUILD
+  install/boot, mouse matrix and VMware `90x25` visual check. A GitHub release for
+  this development iteration was not published.
 
 ## Beta.1 Storage Profiles And Upgrade Safety
 
-- Текущий prerelease: `v1.0-beta.1`,
+- Current prerelease: `v1.0-beta.1`,
   `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.1`.
-- Frozen `v1.0-alpha.11` сохранен без изменений как непубликовавшийся
-  кандидат первой storage/rescue итерации.
-- Текущий release runtime: `v1.0-beta.1`. Он публикуется как VM/QEMU-validated
-  beta без утверждения о прохождении physical schema 4 storage gate.
-- Recommended `compatible` сохраняет payload p1/p2, создает ext4 p3 на 80%
-  остатка и оставляет 20% unallocated SSD reserve. `expanded`, `fill` и
-  `custom` сохраняют выбор root size; custom поддерживает несколько ext4 data
-  partitions с label/mount point.
-- MBR/GPT payload inspector считает exact 512-byte sectors и до `ERASE`
-  проверяет ext4 superblock/partition invariant. 4 KiB logical-sector disks
-  намеренно отклоняются.
-- Target сохраняет UCI metadata, UUID fstab и mode `0600` layout snapshot;
-  installer пробует full-device discard только при подтвержденной поддержке,
-  target содержит `fstrim`.
-- Существующая x86 ext4 OpenWrt обнаруживается только на выбранном диске,
-  монтируется `ro,noload,nosuid,nodev,noexec`, а config-only/full snapshot
-  полностью копируется и повторно проверяется в RAM до записи target.
-- Full rescue удаляет stale installer state, сохраняет regular files и modes,
-  копирует hardlinks как независимые files и оставляет package inventory только
-  информационным.
-- Persistent wrapper fail-closed блокирует `-p`, `-n`, URL, поврежденную
-  installed geometry и candidate с несовпадающими p1/p2. Два последовательных
-  standard `sysupgrade` warm-reboot цикла прошли в QEMU с сохранением p3,
-  config, GPT и восстановлением wrapper.
-- Hellforge Safe Upgrade сохраняет partition table/data, пишет только p1/p2,
-  расширяет ext4 до existing boundary, исправляет GRUB PARTUUID и
-  восстанавливает validated RAM configuration. До первой записи весь payload
-  распаковывается в private RAM file с проверкой `MemAvailable`, gzip status и
-  exact manifest size; p1/p2 ranges читаются только из regular file с
-  `iflag=fullblock`. Chunked gzip regression и полный QEMU install/upgrade/
-  reboot сценарий пройдены.
-- Пройдены full fast smoke, UEFI compatible/expanded/fill/custom, rescue,
-  config import и QEMU AHCI `/dev/sda` + NVMe `/dev/nvme0n1` compatible matrix
-  с exact 80/20 geometry, guard, unchanged second disk и pre-ERASE zero-write.
-- Hardware report и verifier обновлены до schema 4. Для признания beta
-  bare-metal storage validated по-прежнему нужен реальный SATA+NVMe,
-  standard/Safe Upgrade, rescue и power-cycle отчет по
-  `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`.
+- Frozen `v1.0-alpha.11` is preserved unchanged as an unpublished
+  candidate of the first storage/rescue iteration.
+- Current release runtime: `v1.0-beta.1`. It is published as a VM/QEMU-validated
+  beta without any claim of passing the physical schema 4 storage gate.
+- Recommended `compatible` preserves payload p1/p2, creates ext4 p3 on 80%
+  of the remainder and leaves 20% unallocated SSD reserve. `expanded`, `fill` and
+  `custom` preserve root size selection; custom supports multiple ext4 data
+  partitions with label/mount point.
+- MBR/GPT payload inspector counts exact 512-byte sectors and before `ERASE`
+  validates the ext4 superblock/partition invariant. 4 KiB logical-sector disks
+  are intentionally rejected.
+- Target saves UCI metadata, UUID fstab and mode `0600` layout snapshot;
+  the installer tries full-device discard only with confirmed support,
+  the target includes `fstrim`.
+- Existing x86 ext4 OpenWrt is detected only on the selected disk,
+  mounted as `ro,noload,nosuid,nodev,noexec`, and a config-only/full snapshot
+  is fully copied and re-verified in RAM before target write.
+- Full rescue deletes stale installer state, preserves regular files and modes,
+  copies hardlinks as independent files and leaves the package inventory only
+  informational.
+- Persistent fail-closed wrapper blocks `-p`, `-n`, URL, corrupted
+  installed geometry and a candidate with mismatched p1/p2. Two consecutive
+  standard `sysupgrade` warm-reboot cycles passed in QEMU preserving p3,
+  config, GPT and wrapper restoration.
+- Hellforge Safe Upgrade preserves partition table/data, writes only p1/p2,
+  expands ext4 to the existing boundary, fixes GRUB PARTUUID and
+  restores validated RAM configuration. Before the first write, the entire payload
+  is extracted into a private RAM file checking `MemAvailable`, gzip status and
+  exact manifest size; p1/p2 ranges are read only from a regular file with
+  `iflag=fullblock`. Chunked gzip regression and the full QEMU install/upgrade/
+  reboot scenario passed.
+- Passed full fast smoke, UEFI compatible/expanded/fill/custom, rescue,
+  config import and QEMU AHCI `/dev/sda` + NVMe `/dev/nvme0n1` compatible matrix
+  with exact 80/20 geometry, guard, unchanged second disk and pre-ERASE zero-write.
+- Hardware report and verifier updated to schema 4. For the beta to be considered
+  bare-metal storage validated, a real SATA+NVMe,
+  standard/Safe Upgrade, rescue and power-cycle report via
+  `PHYSICAL_X86_STORAGE_RESCUE_TEST.md` is still required.
 
-## Актуальное состояние
+## Current Status
 
-- Локальная папка проекта: `/home/w0w/owrt_installer`.
+- Local project folder: `/home/w0w/owrt_installer`.
 - GitHub repository: `https://github.com/woffko/openwrt-installer`.
 - Git remote: `origin https://github.com/woffko/openwrt-installer.git`.
-- Основная ветка: `main`.
-- Текущий commit: см. `git log -1 --oneline`.
-- Последний опубликованный release: `v1.0-beta.1`.
+- Main branch: `main`.
+- Current commit: see `git log -1 --oneline`.
+- Last published release: `v1.0-beta.1`.
 - Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.1`.
-- Текущий release runtime: `v1.0-beta.1`; physical schema 4 gate пока не закрыт.
-- Актуальные локальные checksums всегда читаются из `output/sha256sums.txt`;
-  они не закрепляются в tracked документации до immutable candidate freeze.
-- `v1.0-alpha.9` candidate и его metadata сохранены как исторические и не
-  являются основанием для нового release.
-- Старый release `v1.0-alpha` оставлен без изменений и уже не является актуальным.
-- Старые releases `v1.0-alpha.1`...`v1.0-alpha.6` оставлены без изменений; актуальный Hellforge ISO публикуется отдельным alpha tag.
-- Опубликованный `v1.0-alpha.7` ISO содержит обязательные `whiptail` и `pv`; SHA-256: `89f9e2c89df7fe27f882d1d2db7114caefff226ad840b70b92b1205458ddfa7c`.
-- Предыдущий замороженный `v1.0-alpha.8` release-candidate ISO собран из runtime commit `964fed6`; SHA-256: `f1131d7587d49b5accf0e1e6b96fc378114fd1f9293a7e1e1a0e5dc1772a22e5`. Он сохранен как исторический candidate, но не покрывает post-import runtime; для следующего release нужен новый physical pass и новая заморозка.
+- Current release runtime: `v1.0-beta.1`; physical schema 4 gate is not closed yet.
+- Current local checksums are always read from `output/sha256sums.txt`;
+  they are not pinned in tracked documentation until an immutable candidate freeze.
+- The `v1.0-alpha.9` candidate and its metadata are preserved as historical and are not
+  the basis for a new release.
+- The old `v1.0-alpha` release is left unchanged and is no longer relevant.
+- Old releases `v1.0-alpha.1`...`v1.0-alpha.6` are left unchanged; the current Hellforge ISO is published with a separate alpha tag.
+- The published `v1.0-alpha.7` ISO contains mandatory `whiptail` and `pv`; SHA-256: `89f9e2c89df7fe27f882d1d2db7114caefff226ad840b70b92b1205458ddfa7c`.
+- The previous frozen `v1.0-alpha.8` release-candidate ISO was built from runtime commit `964fed6`; SHA-256: `f1131d7587d49b5accf0e1e6b96fc378114fd1f9293a7e1e1a0e5dc1772a22e5`. It is preserved as a historical candidate, but does not cover the post-import runtime; for the next release a new physical pass and a new freeze are required.
 - Historical frozen `v1.0-alpha.9` hybrid ISO SHA-256: `2b570a2e5747b0a9f2cd46c8252059dd64f101d35c0e14c06fdb69402cffd851`; manifest SHA-256: `2d957a424664e7d6a5f75b0646e226289446d13205c12db83e0a32db4c26bd15`.
-- Project Memory зарегистрирована с ключом `woffko/openwrt-installer`; test secrets выключены.
-- Локальная памятка с credential-путями: `LOCAL_CONTEXT.md`; файл намеренно добавлен в `.gitignore`.
-- План редизайна TUI: `UI_REDESIGN_PLAN.md` (`OpenWrt Hellforge Installer`, packaged `whiptail` на local console, ANSI SGR mouse для terminal emulators, line fallback и optional `dialog`).
-- Local VGA mouse prototype: pinned SDK packages `libnewt`/`whiptail`, daemon-only `gpm-daemon`, stock Linux `mousedev` aggregate `/dev/input/mice`, private `0600` socket и отдельный `make mouse-qemu-smoke`.
-- QEMU local-mouse matrix пройдена: USB relative click, PS/2, absolute-only QEMU tablet click через QMP, daemon crash keyboard fallback, cleanup stale runtime-файлов внутри OpenWrt и cleanup до exact `ERASE`. USB-relative calibration использует отдельные малые HID reports ниже порога ускорения GPM и изолирует USB от PS/2; три повторных USB-прогона и полный matrix прошли перед freeze.
-- Прежний direct-evdev/VMMouse twin selector удален. Stock `mousedev` aggregate и стандартный Newt console pointer прошли полный QEMU mouse matrix и ручную повторную проверку в VMware.
-- GRUB сведен к трем пунктам без номера OpenWrt в названиях: unified installer с keyboard+mouse, загрузка установленного OpenWrt и keyboard-only failsafe installer.
-- `Boot installed OpenWrt from local disk` становится default, когда GRUB находит раздел `kernel`; иначе default остается unified installer. UEFI ранний config закреплен за `(cd0)`, чтобы подключенный диск не обходил меню ISO.
-- Unified installer проверяет official stable перед выбором диска: download предлагается только для строго более новой версии, а отсутствие сети и equal/older stable автоматически оставляют embedded image. Forced online CLI/kernel path сохранен для диагностики и QEMU acceptance.
-- Online flow сначала автоматически пробует временный DHCP на Ethernet-интерфейсах, затем при необходимости предлагает ручные DHCP/static/PPPoE; pinned usign signature, exact SHA-256 entry, Content-Length/RAM reserve, gzip integrity и partition layout обязательны.
-- Реальные QEMU online BIOS и UEFI download/install/installed-boot tests прошли 2026-08-14 с официальной stable версией OpenWrt `25.12.5`.
-- После выбора target disk реализован импорт стандартного OpenWrt `sysupgrade -b` backup с FAT32/exFAT/NTFS3/ext4 USB: read-only mount, private RAM copy, строгая tar validation, config-only/full policy, imported/wizard network choice и повторный post-extract audit.
-- USB backup никогда не распаковывается прямо в target rootfs; unsafe paths, links, special files, mode/size/member bombs и нехватка RAM отклоняются до destructive confirmation. Review и installed metadata содержат provenance и SHA-256, а stale installer-owned network metadata удаляется.
-- Netinstall RAM-workspace больше не меняет process-wide `umask`, а config-import копирует только проверенное содержимое `etc/` и нормализует режим каталога. QEMU post-import boot подтверждает доступные `0755` режимы `/` и `/etc`, импортированные UCI и отсутствие stale installer state.
-- `scripts/common.sh` фиксирует `umask 022`, чтобы ImageBuilder не создавал rootfs с `0700/0600` при запуске из hardened runner; добавлен `make build-env-smoke`.
-- Для physical gate сохранен скрытый kernel flag `owrt.hardware-test=1`: его временно добавляют через GRUB edit к unified entry, он принудительно включает `--dry-run`, а `owrt-hardware-report` создает ограниченный отчет без сетевых и аппаратных серийных идентификаторов.
-- Physical report schema v4 объединяет wired USB HID с обязательными
-  storage/rescue checks для SATA, NVMe, standard/Safe Upgrade, restored boot и
-  pre-ERASE power-cycle; старые schemas остаются только историческими.
-- Physical report до freeze записывает SHA-256 embedded manifest, runtime
-  commit, `build_dirty=false` и payload SHA-256; verifier связывает его с
-  точным clean pre-candidate.
-- `make freeze-candidate VERSION=...` после physical report создает metadata
-  только из того же clean non-dev commit и неизмененного artifact; commit не
-  выполняется автоматически.
-- `make release-gate CANDIDATE=... REPORT=...` использует data-only parser,
-  требует committed metadata, сверяет artifact identity physical report,
-  commit, ISO/sidecar/embedded manifest и отвергает
-  tracked/staged/untracked/unexpected-ignored runtime. Изолированный Git smoke
-  покрывает injection, dirty, checksum, hash и embedded-manifest rejection.
-- GitHub Actions smoke gate опубликован в `main`: push/PR workflow запускает `make smoke` без разрешения на запись в repository. Первый run `31657834111` для commit `9e63814` успешно завершен за 43 секунды.
-- Реальный GRUB-путь hardware-test проверен в QEMU; полный wizard до exact `ERASE` завершился в dry-run, GPM был остановлен перед подтверждением, а SHA-256 всего target disk до и после совпал.
-- На замороженном `v1.0-alpha.9` candidate прошли `make smoke`, `make mouse-qemu-smoke`, BIOS/UEFI/VGA, local-disk BIOS/UEFI, missing-disk, hardware-test, install-to-disk/installed-system boot и config-import/install/boot через `make iso-smoke`.
-- Реализованы `OWRT_UI_MODE=auto|line|ansi|whiptail|curses|dialog`, общий curses adapter и Hellforge frame/menu/review/confirm/install-stage screens.
-- Network wizard теперь использует form-aware prompt screens для LAN IPv4, PPPoE и static WAN settings: на экране показываются context, example, current/default и error zone.
-- `whiptail 0.52.24` добавлен как обязательный официальный package; local `TERM=linux` console использует его автоматически. `curses` выбирает работающий `dialog`, затем `whiptail`, затем ANSI.
-- Пакет `dialog` в текущем OpenWrt `25.12.5` feed недоступен и остается optional; SSH/xterm auto mode использует ANSI для native SGR mouse.
-- PPPoE теперь использует отдельные шаги username/password и для установленного WAN, и для временного online uplink. Back возвращает на предыдущее поле, значения сохраняются при редактировании, пароль скрыт и отсутствует в review. Для `whiptail --passwordbox` исправлена высота: пояснение подтверждено на реальной VMware-консоли через VNC `10.0.77.3:5900`.
-- В ANSI menus добавлена zero-dependency мышь через SGR mouse protocol: direct click выбирает видимый пункт, wheel меняет highlight, а `OWRT_UI_NO_MOUSE=1` отключает tracking. Функция включается только для SSH/xterm-compatible terminals; serial остается keyboard-only, а `TERM=linux` использует клавиатуру по умолчанию и включает experimental local mouse только явным флагом.
-- Network forms теперь поддерживают пошаговый Back: ANSI `Esc`, dialog Cancel и line-mode `!back`; WAN/WAN6 menus имеют явные Back items. Уже введенные значения сохраняются при возврате, а credentials/settings невыбранного WAN protocol очищаются до review.
-- Перед финальным destructive confirmation добавлен safe review action menu: continue к точному `ERASE /dev/...`, edit LAN/WAN interfaces and network settings или cancel.
-- Для установки на диск добавлен stage progress screen с compact log pane, `/tmp/owrt-installer.log`, тихой записью `dd` в лог и отдельным failure screen с хвостом лога.
-- `manifest.json` теперь содержит `payload_uncompressed_size`; установщик логирует распакованный размер payload перед записью.
-- `pv 1.9.31` добавлен как обязательный package. Запись payload показывает numeric percent в native curses gauge или ANSI/line renderer; `gzip`, `pv` и `dd` запускаются через отдельные FIFO и проверяются по отдельным PID/status.
-- `make iso-smoke` теперь дополнительно проходит весь wizard, пишет образ на одноразовый qcow2, проверяет progress до `100`, загружает установленную систему и читает `/etc/openwrt-installer-release`.
+- Project Memory is registered with the key `woffko/openwrt-installer`; test secrets are disabled.
+- Local cheat sheet with credential paths: `LOCAL_CONTEXT.md`; the file is intentionally added to `.gitignore`.
+- TUI redesign plan: `UI_REDESIGN_PLAN.md` (`OpenWrt Hellforge Installer`, packaged `whiptail` on local console, ANSI SGR mouse for terminal emulators, line fallback and optional `dialog`).
+- Local VGA mouse prototype: pinned SDK packages `libnewt`/`whiptail`, daemon-only `gpm-daemon`, stock Linux `mousedev` aggregate `/dev/input/mice`, private `0600` socket and a separate `make mouse-qemu-smoke`.
+- QEMU local-mouse matrix passed: USB relative click, PS/2, absolute-only QEMU tablet click via QMP, daemon crash keyboard fallback, cleanup of stale runtime files inside OpenWrt and cleanup before exact `ERASE`. USB-relative calibration uses separate small HID reports below the GPM acceleration threshold and isolates USB from PS/2; three repeated USB runs and the full matrix passed before freeze.
+- The former direct-evdev/VMMouse twin selector is removed. Stock `mousedev` aggregate and standard Newt console pointer passed the full QEMU mouse matrix and manual re-verification in VMware.
+- GRUB is reduced to three entries without the OpenWrt number in the titles: unified installer with keyboard+mouse, boot installed OpenWrt, and keyboard-only failsafe installer.
+- `Boot installed OpenWrt from local disk` becomes the default when GRUB finds a `kernel` partition; otherwise the default remains the unified installer. The UEFI early config is pinned to `(cd0)` so that an attached disk does not bypass the ISO menu.
+- Unified installer checks official stable before selecting the disk: download is offered only for a strictly newer version, and the absence of a network and equal/older stable automatically leave the embedded image. The forced online CLI/kernel path is preserved for diagnostics and QEMU acceptance.
+- Online flow first automatically tries temporary DHCP on Ethernet interfaces, then optionally offers manual DHCP/static/PPPoE; pinned usign signature, exact SHA-256 entry, Content-Length/RAM reserve, gzip integrity and partition layout are required.
+- Real QEMU online BIOS and UEFI download/install/installed-boot tests passed on 2026-08-14 with the official stable OpenWrt version `25.12.5`.
+- After target disk selection, import of standard OpenWrt `sysupgrade -b` backup from FAT32/exFAT/NTFS3/ext4 USB is implemented: read-only mount, private RAM copy, strict tar validation, config-only/full policy, imported/wizard network choice and repeated post-extract audit.
+- USB backup is never extracted directly into the target rootfs; unsafe paths, links, special files, mode/size/member bombs and RAM shortage are rejected before destructive confirmation. The review and installed metadata contain provenance and SHA-256, and stale installer-owned network metadata is removed.
+- Netinstall RAM-workspace no longer changes process-wide `umask`, and config-import copies only verified `etc/` contents and normalizes directory modes. QEMU post-import boot confirms accessible `0755` modes for `/` and `/etc`, imported UCI and the absence of stale installer state.
+- `scripts/common.sh` pins `umask 022` so that ImageBuilder does not create a rootfs with `0700/0600` when running from a hardened runner; added `make build-env-smoke`.
+- For the physical gate, a hidden kernel flag `owrt.hardware-test=1` is preserved: it is temporarily added via GRUB edit to the unified entry, it forcefully enables `--dry-run`, and `owrt-hardware-report` creates a limited report without network and hardware serial identifiers.
+- Physical report schema v4 integrates wired USB HID with mandatory
+  storage/rescue checks for SATA, NVMe, standard/Safe Upgrade, restored boot and
+  pre-ERASE power-cycle; old schemas remain historical only.
+- The physical report prior to freeze records SHA-256 embedded manifest, runtime
+  commit, `build_dirty=false` and payload SHA-256; the verifier links it to
+  the exact clean pre-candidate.
+- `make freeze-candidate VERSION=...` after the physical report creates metadata
+  only from the same clean non-dev commit and unmodified artifact; commit is not
+  executed automatically.
+- `make release-gate CANDIDATE=... REPORT=...` uses a data-only parser,
+  requires committed metadata, verifies artifact identity against the physical report,
+  commit, ISO/sidecar/embedded manifest and rejects
+  tracked/staged/untracked/unexpected-ignored runtime. Isolated Git smoke
+  covers injection, dirty, checksum, hash and embedded-manifest rejection.
+- GitHub Actions smoke gate is published in `main`: the push/PR workflow runs `make smoke` without write permissions to the repository. The first run `31657834111` for commit `9e63814` completed successfully in 43 seconds.
+- The real GRUB hardware-test path was tested in QEMU; the full wizard up to exact `ERASE` completed in dry-run, GPM was stopped before confirmation, and SHA-256 of the whole target disk before and after matched.
+- On the frozen `v1.0-alpha.9` candidate, `make smoke`, `make mouse-qemu-smoke`, BIOS/UEFI/VGA, local-disk BIOS/UEFI, missing-disk, hardware-test, install-to-disk/installed-system boot and config-import/install/boot passed via `make iso-smoke`.
+- Implemented `OWRT_UI_MODE=auto|line|ansi|whiptail|curses|dialog`, a common curses adapter and Hellforge frame/menu/review/confirm/install-stage screens.
+- Network wizard now uses form-aware prompt screens for LAN IPv4, PPPoE and static WAN settings: context, example, current/default and error zone are displayed on the screen.
+- `whiptail 0.52.24` is added as a mandatory official package; the local `TERM=linux` console uses it automatically. `curses` selects working `dialog`, then `whiptail`, then ANSI.
+- The `dialog` package is unavailable in the current OpenWrt `25.12.5` feed and remains optional; SSH/xterm auto mode uses ANSI for native SGR mouse.
+- PPPoE now uses separate username/password steps for both installed WAN and temporary online uplink. Back returns to the previous field, values are retained during editing, password is hidden and absent in review. For `whiptail --passwordbox`, height is fixed: the description is confirmed on a real VMware console via VNC `10.0.77.3:5900`.
+- Zero-dependency mouse via SGR mouse protocol is added to ANSI menus: direct click selects visible item, wheel changes highlight, and `OWRT_UI_NO_MOUSE=1` disables tracking. The feature is enabled only for SSH/xterm-compatible terminals; serial remains keyboard-only, and `TERM=linux` uses the keyboard by default and enables experimental local mouse only via an explicit flag.
+- Network forms now support stepwise Back: ANSI `Esc`, dialog Cancel and line-mode `!back`; WAN/WAN6 menus have explicit Back items. Already entered values are preserved upon return, and credentials/settings of an unselected WAN protocol are cleared before review.
+- Before final destructive confirmation, a safe review action menu is added: continue to exact `ERASE /dev/...`, edit LAN/WAN interfaces and network settings, or cancel.
+- For disk installation, a stage progress screen with a compact log pane, `/tmp/owrt-installer.log`, quiet `dd` logging and a separate failure screen with the log tail are added.
+- `manifest.json` now contains `payload_uncompressed_size`; the installer logs the decompressed payload size before writing.
+- `pv 1.9.31` is added as a mandatory package. Payload writing shows numeric percent in a native curses gauge or ANSI/line renderer; `gzip`, `pv` and `dd` are launched via separate FIFOs and checked by separate PIDs/statuses.
+- `make iso-smoke` now additionally passes the entire wizard, writes the image to a disposable qcow2, verifies progress up to `100`, boots the installed system and reads `/etc/openwrt-installer-release`.
 
-## Что сделано
+## What was done
 
-- Создан новый проект OpenWrt installer в `/home/w0w/owrt_installer`.
+- Created a new OpenWrt installer project in `/home/w0w/owrt_installer`.
 - GitHub repository: `https://github.com/woffko/openwrt-installer`.
-- База сборки: официальный OpenWrt ImageBuilder `25.12.5` для `x86_64`, kernel `6.12.94`.
-- Собран target-образ OpenWrt для установки на диск.
-- Собран live installer-образ с командой `owrt-install`.
-- Добавлена сборка BIOS/UEFI hybrid ISO с RAM-root initramfs.
-- Добавлены локальные host tools для ISO: `xorriso`, `cpio` и зависимости через `make iso-host-tools`.
+- Build base: official OpenWrt ImageBuilder `25.12.5` for `x86_64`, kernel `6.12.94`.
+- Built target OpenWrt image for disk installation.
+- Built live installer image with the `owrt-install` command.
+- Added BIOS/UEFI hybrid ISO build with RAM-root initramfs.
+- Added local host tools for ISO: `xorriso`, `cpio` and dependencies via `make iso-host-tools`.
 
-## Установщик
+## Installer
 
-`owrt-install` делает следующее:
+`owrt-install` does the following:
 
-- проверяет SHA-256 и gzip payload перед записью;
-- показывает доступные диски;
-- блокирует removable-диски без `--allow-removable`;
-- блокирует detected live boot disk;
-- требует точное подтверждение `ERASE /dev/...`;
-- пишет target image на выбранный диск;
-- применяет selected compatible/expanded/fill/custom storage profile;
-- для Safe Upgrade требует точное `UPGRADE /dev/...`, сохраняет таблицу и data
-  partitions и заменяет только OpenWrt partitions 1/2;
-- пишет `/etc/owrt-installer/interface-map`;
-- на первом boot установленная система настраивает `br-lan`, WAN, DHCP, DHCPv6, firewall и NAT.
+- verifies SHA-256 and gzip payload before writing;
+- displays available disks;
+- blocks removable disks without `--allow-removable`;
+- blocks the detected live boot disk;
+- requires exact confirmation of `ERASE /dev/...`;
+- writes the target image to the selected disk;
+- applies the selected compatible/expanded/fill/custom storage profile;
+- for Safe Upgrade requires exact `UPGRADE /dev/...`, preserves the table and data
+  partitions and replaces only OpenWrt partitions 1/2;
+- writes `/etc/owrt-installer/interface-map`;
+- on the first boot, the installed system configures `br-lan`, WAN, DHCP, DHCPv6, firewall and NAT.
 
-## Исправление network wizard
+## Network wizard fix
 
-Исправлена логика выбора интерфейсов:
+The interface selection logic is fixed:
 
-- сначала явно выбирается LAN;
-- если интерфейсов ровно два, второй автоматически назначается WAN;
-- если интерфейсов больше двух, для WAN показывается список без выбранного LAN;
-- исправлена проблема, когда prompt выбора интерфейса не отображался на экране.
-- добавлены цветные секции wizard;
-- на интерактивной TTY добавлен выбор из списка стрелками Up/Down и Enter;
-- для pipe/скриптов сохранен fallback на ввод номера.
+- LAN is selected explicitly first;
+- if there are exactly two interfaces, the second is automatically assigned as WAN;
+- if there are more than two interfaces, a list without the selected LAN is shown for WAN;
+- fixed the issue where the interface selection prompt was not displayed on the screen;
+- added colored wizard sections;
+- on interactive TTY, list selection via Up/Down arrows and Enter is added;
+- for pipe/scripts, a fallback to number input is preserved.
 
-## Новые network settings
+## New network settings
 
-В установщике добавлены вопросы:
+Questions added to the installer:
 
-- LAN IPv4/CIDR, например `192.168.1.1/24`;
-- WAN mode: DHCP, PPPoE, static IPv4 или disabled;
+- LAN IPv4/CIDR, e.g. `192.168.1.1/24`;
+- WAN mode: DHCP, PPPoE, static IPv4 or disabled;
 - PPPoE username/password;
-- static WAN IPv4/CIDR, gateway и DNS;
-- WAN6 DHCPv6 или disabled.
+- static WAN IPv4/CIDR, gateway and DNS;
+- WAN6 DHCPv6 or disabled.
 
-Эти параметры сохраняются в `/etc/owrt-installer/interface-map` и применяются на первом boot установленной системы.
+These parameters are saved in `/etc/owrt-installer/interface-map` and applied on the first boot of the installed system.
 
-Последняя итерация wizard:
+The latest wizard iteration:
 
-- LAN IPv4/CIDR, PPPoE username/password, static WAN IPv4/gateway/DNS переведены на structured form screens;
-- ошибки валидации возвращают только к текущему полю и не сбрасывают весь wizard;
-- неверный gateway/DNS больше не становится новым default после ошибки;
-- static WAN DNS теперь проверяется как список IPv4 адресов;
-- WAN IPv6 menu явно показывает только `DHCPv6 / Prefix Delegation` и `Disabled / no WAN IPv6`;
-- для PPPoE добавлена note, что отдельного PPPoE IPv6 режима нет; IPv6 выбирается как DHCPv6/PD поверх WAN-сессии при поддержке ISP;
-- PPPoE password не выводится в review screen.
+- LAN IPv4/CIDR, PPPoE username/password, static WAN IPv4/gateway/DNS migrated to structured form screens;
+- validation errors return only to the current field and do not reset the entire wizard;
+- invalid gateway/DNS no longer becomes the new default after an error;
+- static WAN DNS is now validated as a list of IPv4 addresses;
+- WAN IPv6 menu explicitly shows only `DHCPv6 / Prefix Delegation` and `Disabled / no WAN IPv6`;
+- a note is added for PPPoE stating that there is no separate PPPoE IPv6 mode; IPv6 is selected as DHCPv6/PD over the WAN session if supported by the ISP;
+- PPPoE password is not displayed on the review screen.
 
-## Автозапуск
+## Autostart
 
-Live installer запускается через единый `/etc/inittab` console broker. Он
-приглушает информационные kernel messages, ждёт стабилизации block/net devices
-и передаёт installer ровно одному owner: `tty1`, `ttyS0` или `hvc0`. Normal
-mode использует first-input arbitration и VGA timeout; отдельный GRUB entry
-форсирует `ttyS0`. Остальные TTY получают только status/log mirror.
+The live installer is started via a single `/etc/inittab` console broker. It
+silences informational kernel messages, waits for block/net devices to stabilize
+and hands over the installer to exactly one owner: `tty1`, `ttyS0` or `hvc0`. Normal
+mode uses first-input arbitration and a VGA timeout; a separate GRUB entry
+forces `ttyS0`. The other TTYs receive only a status/log mirror.
 
 ## Hybrid ISO
 
-Создан артефакт:
+Artifact created:
 
 ```text
 output/openwrt-x86-64-installer-hybrid.iso
 ```
 
-ISO содержит:
+The ISO contains:
 
-- BIOS boot через GRUB;
-- UEFI boot через EFI System Partition;
+- BIOS boot via GRUB;
+- UEFI boot via EFI System Partition;
 - GPT layout;
-- RAM-root initramfs с актуальным `owrt-install`;
-- тот же target payload, что и raw installer.
+- RAM-root initramfs with the current `owrt-install`;
+- the same target payload as the raw installer.
 
-`make iso` теперь зависит от `installer`, чтобы изменения в `files-installer/` всегда попадали в ISO.
+`make iso` now depends on `installer`, so changes in `files-installer/` always end up in the ISO.
 
-## Итоговые артефакты
+## Final artifacts
 
 ```text
 output/openwrt-x86-64-target.img.gz
@@ -256,83 +256,83 @@ d405fde7740fb9e2d761c2687d53f74f76bf3484cc07ca91fc43731f65a62c9a  openwrt-x86-64
 2d957a424664e7d6a5f75b0646e226289446d13205c12db83e0a32db4c26bd15  manifest.json
 ```
 
-## Проверки
+## Checks
 
-Выполнено:
+Completed:
 
 - `make syntax-check`;
 - `make shellcheck`;
-- проверка `sha256sums.txt`;
-- пересборка актуального hybrid ISO через `make iso` после последних UI/runtime изменений;
-- проверка ISO через `fdisk` и `xorriso`;
-- проверка, что `owrt-install` и `owrt-installer-ui` внутри ISO/initramfs совпадают с исходными файлами;
-- запуск встроенного `whiptail` через OpenWrt musl loader: `whiptail (newt): 0.52.24`;
-- smoke-тест логики выбора LAN/WAN на 2 и 3 интерфейсах;
-- smoke-тест DHCP/static WAN wizard и CIDR-конвертации;
-- локальная распаковка QEMU/OVMF в `build/qemu-local`;
-- BIOS ISO boot smoke-test в QEMU: OpenWrt загрузился до serial console;
-- UEFI ISO boot smoke-test в QEMU: OpenWrt загрузился до serial console.
+- `sha256sums.txt` check;
+- rebuilt the current hybrid ISO via `make iso` after the latest UI/runtime changes;
+- checked ISO via `fdisk` and `xorriso`;
+- verified that `owrt-install` and `owrt-installer-ui` inside the ISO/initramfs match the source files;
+- executed the embedded `whiptail` via the OpenWrt musl loader: `whiptail (newt): 0.52.24`;
+- smoke-tested LAN/WAN selection logic on 2 and 3 interfaces;
+- smoke-tested DHCP/static WAN wizard and CIDR conversion;
+- local extraction of QEMU/OVMF into `build/qemu-local`;
+- BIOS ISO boot smoke-test in QEMU: OpenWrt booted to serial console;
+- UEFI ISO boot smoke-test in QEMU: OpenWrt booted to serial console.
 
-Для первой Hellforge TUI итерации дополнительно выполнено:
+For the first Hellforge TUI iteration additionally completed:
 
 - `make syntax-check`;
 - `OWRT_UI_MODE=line TERM=dumb owrt-install --help`;
 - `OWRT_UI_MODE=line TERM=dumb owrt-install --list-disks`;
 - `OWRT_UI_MODE=line TERM=dumb owrt-install --list-nics`;
 - `OWRT_UI_MODE=line TERM=dumb owrt-install --dry-run`;
-- synthetic TTY smoke для ANSI arrow menu;
-- synthetic TTY smoke для ANSI review/confirm/install-stage screens;
-- `make shellcheck` через локальный `build/host-tools/usr/bin/shellcheck`;
-- line smoke для LAN form error retry;
-- line smoke для static WAN invalid IP/gateway/DNS retry и WAN6 disabled;
-- line smoke для PPPoE + DHCPv6/PD с проверкой, что password не появляется в review;
-- ANSI pseudo-TTY smoke для LAN form error screen через `script`;
-- fake runtime smoke для optional `dialog` backend: проверено `mode=dialog`, menu selection, наличие `--mouse` и отключение через `OWRT_UI_NO_MOUSE=1`;
-- pseudo-TTY smoke для `OWRT_UI_MODE=dialog` без runtime package: fallback уходит в `mode=ansi`;
-- line smoke для review action: `Continue -> ERASE` и `Edit network -> repeated review -> Continue -> ERASE`;
-- сборка нового hybrid ISO после Hellforge TUI, structured network forms, optional dialog backend hook и review action loop;
-- проверка `sha256sum -c output/sha256sums.txt`;
-- проверка ISO layout после последней сборки через `fdisk` и `xorriso -report_el_torito`;
-- проверка initramfs через `cpio`, что внутри есть `usr/sbin/owrt-install` и `usr/libexec/owrt-installer-ui`;
-- проверка строк structured forms внутри initramfs: `LAN IPv4 settings`, `Static WAN IPv4 settings`, `Disabled / no WAN IPv6`, note про отсутствие отдельного PPPoE IPv6 режима;
-- проверка dialog hook строк внутри initramfs: `ui_dialog_active`, `OWRT_UI_NO_MOUSE`, `dialog --stdout`;
-- проверка review action loop внутри initramfs: `review_and_confirm`, `Review action`, `No disk write starts`;
-- line smoke для нового install-stage/failure screen с хвостом `/tmp/owrt-installer-ui-smoke.log`;
-- ANSI pseudo-TTY smoke для нового progress bar и compact log pane;
-- проверка manifest поля `payload_uncompressed_size` в `output/manifest.json` и initramfs;
-- проверка, что `dd status=progress` больше не используется в runtime installer path;
-- добавлен и пройден быстрый `make ui-smoke`: line menu/stage/failure, ANSI stage через pseudo-TTY, dialog fallback mode и terminal-size checks 80x25/100x30/79x19;
-- добавлен и пройден ANSI snapshot smoke внутри `make ui-smoke`: render menu в pseudo-TTY, strip ANSI/CR, проверка header/steps/items/footer без escape-мусора;
-- добавлен `menu_warning` и красная warning-секция на выборе диска; snapshot smoke проверяет текст `WARNING: selected disk will be erased after final confirmation`;
-- auto-mode ANSI TUI теперь включается только с терминалом минимум `80x24`; `make ui-smoke` проверяет `80x24` как TUI и `80x23` как line fallback;
-- добавлен и пройден Ctrl+C cleanup smoke внутри `make ui-smoke`: ANSI menu в pseudo-TTY получает interrupt byte, выходит с кодом 130 и возвращает cursor-visible state;
-- добавлен и пройден Esc cancel smoke внутри `make ui-smoke`: одиночный Esc в ANSI menu отменяет выбор без случайного Enter/selection;
-- добавлен и пройден native ANSI mouse smoke внутри `make ui-smoke`: pseudo-TTY получает SGR click по второй строке, выбирает второй пункт и подтверждает enable/disable `1000`/`1006` tracking;
-- добавлен и пройден безопасный `make install-flow-smoke`: source-only проверка CLI parsing, `--dry-run`, `--skip-network-wizard` и запрет destructive write path;
-- добавлен и пройден быстрый `make smoke`: syntax-check, shellcheck, ui-smoke и install-flow-smoke без пересборки ISO/QEMU;
-- добавлен и пройден `hardware-report-smoke`: проверка privacy-safe отчета, kernel flags, lifecycle markers, relative evdev inventory и cleanup state;
-- добавлен автоматический `make iso-smoke`: bounded QEMU BIOS/UEFI/VGA boot текущего hybrid ISO с проверкой GRUB, kernel/initramfs, OpenWrt console, backend/ready markers и framebuffer;
-- `make iso-smoke` выбирает второй GRUB entry и подтверждает `owrt.mouse=1`, `owrt.hardware-test=1`, forced dry-run и отсутствие write-progress marker;
-- BIOS ISO boot smoke-test в QEMU: El Torito BIOS -> GRUB -> kernel -> initramfs -> OpenWrt console, лог `build/qemu-iso-smoke/bios-iso.log`;
-- UEFI ISO boot smoke-test в QEMU: OVMF -> UEFI DVD -> GRUB -> EFI stub -> kernel -> initramfs -> OpenWrt console, лог `build/qemu-iso-smoke/uefi-iso.log`;
-- VGA QEMU smoke-test дождался target-disk menu на `tty1`, подтвердил `OWRT_INSTALLER_UI_BACKEND=whiptail` и сохранил непустой framebuffer `build/qemu-iso-smoke/vga-installer.ppm`;
-- QEMU install smoke автоматически прошел disk/LAN/WAN/WAN6/review/erase flow, увидел `OWRT_INSTALLER_WRITE_PROGRESS=100`, загрузил записанный qcow2 и подтвердил `installer_version=v1.0-alpha.9`, `installed_by=openwrt-x86-installer`, `target_disk=/dev/vda`;
-- deterministic `make config-import-smoke` проверил valid config-only/full restore, imported/wizard network, cleanup и hostile archive/resource-limit matrix без block-device privileges;
-- финальный полный `make iso-smoke` job `27a90c6a290645c4ab277ed50a21fabe` прошел за 613 секунд на ISO `2b570a2e...`: BIOS/UEFI, local-disk BIOS/UEFI, missing-disk, hardware menu, VGA, clean install+boot и USB config-import+install+boot;
-- checksum manifest прошел; `/manifest.json` в ISO и initramfs совпадает с sidecar byte-for-byte, provenance содержит commit `8e8593c5891ff69f98a9ee3ef5fcdd23444d2b51` и `build_dirty: false`. Build job: `7dc16e75ed8e4aff9730d1fb8739d2df`; fast smoke: `3ab67372c91348c29bdbaf01a54db3cf`; mouse QEMU: `7b4549590cc3470c81379e776716cc7e`; focused config-import: `acec1a31270a4e0ead0a82a5fbb9ccfe`;
-- для frozen `v1.0-alpha.9` повторно пройдены BIOS/UEFI/VGA, hardware-test GRUB path и полный install smoke; установленная система подтвердила runtime marker, а local-mouse matrix отдельно проверила USB/PS2/absolute tablet/fallback/cleanup/disk immutability;
-- online BIOS и UEFI QEMU acceptance скачали официальный OpenWrt `25.12.5`, проверили payload, установили соответствующие combined images и загрузили обе установленные системы с корректным `/etc/openwrt-installer-release`;
-- финальный `make smoke local-disk-boot-smoke` прошел на OpenWrt `25.12.5`: syntax, ShellCheck, UI/PPPoE/online/install-flow и BIOS/UEFI local-disk boot; missing-disk menu path также прошел;
-- VMware VNC-проверка 2026-08-14 визуально подтвердила исправленный скрытый PPPoE passwordbox. Frozen ISO `2b570a2e...` 2026-08-15 был повторно загружен на VM `10.0.77.3:5900`: визуально подтверждены ровно три GRUB entry, installer default при отсутствии локальной `kernel` label и autostart до выбора `/dev/sda`; установка и запись на диск не запускались. Conditional installed-disk default отдельно прошел BIOS/UEFI QEMU acceptance;
-- `make smoke` и единый `make iso-smoke` прошли перед публикацией; checksum manifest, GPT, BIOS/UEFI El Torito entries, source/initramfs compare и embedded `pv 1.9.31` проверены;
-- real pseudo-TTY smoke управляет настоящим host `whiptail`: Down/Enter, input edit, Esc/Back, password hiding, theme, shell-metacharacter safety и backend precedence/fallback;
-- на serial видно, что live installer управляется `/etc/inittab` на `tty1`; serial остается fallback/login каналом.
+- synthetic TTY smoke for ANSI arrow menu;
+- synthetic TTY smoke for ANSI review/confirm/install-stage screens;
+- `make shellcheck` via local `build/host-tools/usr/bin/shellcheck`;
+- line smoke for LAN form error retry;
+- line smoke for static WAN invalid IP/gateway/DNS retry and WAN6 disabled;
+- line smoke for PPPoE + DHCPv6/PD verifying that password does not appear in review;
+- ANSI pseudo-TTY smoke for LAN form error screen via `script`;
+- fake runtime smoke for optional `dialog` backend: verified `mode=dialog`, menu selection, presence of `--mouse` and disabling via `OWRT_UI_NO_MOUSE=1`;
+- pseudo-TTY smoke for `OWRT_UI_MODE=dialog` without runtime package: fallback drops to `mode=ansi`;
+- line smoke for review action: `Continue -> ERASE` and `Edit network -> repeated review -> Continue -> ERASE`;
+- build of new hybrid ISO after Hellforge TUI, structured network forms, optional dialog backend hook and review action loop;
+- `sha256sum -c output/sha256sums.txt` check;
+- ISO layout check after latest build via `fdisk` and `xorriso -report_el_torito`;
+- initramfs check via `cpio` that it contains `usr/sbin/owrt-install` and `usr/libexec/owrt-installer-ui`;
+- structured forms strings check inside initramfs: `LAN IPv4 settings`, `Static WAN IPv4 settings`, `Disabled / no WAN IPv6`, note about absence of separate PPPoE IPv6 mode;
+- dialog hook strings check inside initramfs: `ui_dialog_active`, `OWRT_UI_NO_MOUSE`, `dialog --stdout`;
+- review action loop check inside initramfs: `review_and_confirm`, `Review action`, `No disk write starts`;
+- line smoke for new install-stage/failure screen with `/tmp/owrt-installer-ui-smoke.log` tail;
+- ANSI pseudo-TTY smoke for new progress bar and compact log pane;
+- `payload_uncompressed_size` manifest field check in `output/manifest.json` and initramfs;
+- verified that `dd status=progress` is no longer used in runtime installer path;
+- added and passed fast `make ui-smoke`: line menu/stage/failure, ANSI stage via pseudo-TTY, dialog fallback mode and terminal-size checks 80x25/100x30/79x19;
+- added and passed ANSI snapshot smoke inside `make ui-smoke`: render menu in pseudo-TTY, strip ANSI/CR, verify header/steps/items/footer without escape garbage;
+- added `menu_warning` and red warning section on disk selection; snapshot smoke validates the text `WARNING: selected disk will be erased after final confirmation`;
+- auto-mode ANSI TUI now turns on only with at least an `80x24` terminal; `make ui-smoke` checks `80x24` as TUI and `80x23` as line fallback;
+- added and passed Ctrl+C cleanup smoke inside `make ui-smoke`: ANSI menu in pseudo-TTY receives interrupt byte, exits with code 130 and restores cursor-visible state;
+- added and passed Esc cancel smoke inside `make ui-smoke`: single Esc in ANSI menu cancels selection without accidental Enter/selection;
+- added and passed native ANSI mouse smoke inside `make ui-smoke`: pseudo-TTY receives SGR click on the second row, selects the second item and verifies enable/disable `1000`/`1006` tracking;
+- added and passed safe `make install-flow-smoke`: source-only validation of CLI parsing, `--dry-run`, `--skip-network-wizard` and preventing destructive write path;
+- added and passed fast `make smoke`: syntax-check, shellcheck, ui-smoke and install-flow-smoke without rebuilding ISO/QEMU;
+- added and passed `hardware-report-smoke`: validation of privacy-safe report, kernel flags, lifecycle markers, relative evdev inventory and cleanup state;
+- added automatic `make iso-smoke`: bounded QEMU BIOS/UEFI/VGA boot of current hybrid ISO validating GRUB, kernel/initramfs, OpenWrt console, backend/ready markers and framebuffer;
+- `make iso-smoke` selects the second GRUB entry and confirms `owrt.mouse=1`, `owrt.hardware-test=1`, forced dry-run and absence of write-progress marker;
+- BIOS ISO boot smoke-test in QEMU: El Torito BIOS -> GRUB -> kernel -> initramfs -> OpenWrt console, log `build/qemu-iso-smoke/bios-iso.log`;
+- UEFI ISO boot smoke-test in QEMU: OVMF -> UEFI DVD -> GRUB -> EFI stub -> kernel -> initramfs -> OpenWrt console, log `build/qemu-iso-smoke/uefi-iso.log`;
+- VGA QEMU smoke-test waited for target-disk menu on `tty1`, confirmed `OWRT_INSTALLER_UI_BACKEND=whiptail` and saved non-empty framebuffer `build/qemu-iso-smoke/vga-installer.ppm`;
+- QEMU install smoke automatically passed disk/LAN/WAN/WAN6/review/erase flow, saw `OWRT_INSTALLER_WRITE_PROGRESS=100`, booted written qcow2 and confirmed `installer_version=v1.0-alpha.9`, `installed_by=openwrt-x86-installer`, `target_disk=/dev/vda`;
+- deterministic `make config-import-smoke` validated valid config-only/full restore, imported/wizard network, cleanup and hostile archive/resource-limit matrix without block-device privileges;
+- final full `make iso-smoke` job `27a90c6a290645c4ab277ed50a21fabe` passed in 613 seconds on ISO `2b570a2e...`: BIOS/UEFI, local-disk BIOS/UEFI, missing-disk, hardware menu, VGA, clean install+boot and USB config-import+install+boot;
+- checksum manifest passed; `/manifest.json` in ISO and initramfs matches sidecar byte-for-byte, provenance contains commit `8e8593c5891ff69f98a9ee3ef5fcdd23444d2b51` and `build_dirty: false`. Build job: `7dc16e75ed8e4aff9730d1fb8739d2df`; fast smoke: `3ab67372c91348c29bdbaf01a54db3cf`; mouse QEMU: `7b4549590cc3470c81379e776716cc7e`; focused config-import: `acec1a31270a4e0ead0a82a5fbb9ccfe`;
+- for frozen `v1.0-alpha.9` BIOS/UEFI/VGA, hardware-test GRUB path and full install smoke repassed; installed system confirmed runtime marker, and local-mouse matrix separately validated USB/PS2/absolute tablet/fallback/cleanup/disk immutability;
+- online BIOS and UEFI QEMU acceptance downloaded official OpenWrt `25.12.5`, checked payload, installed corresponding combined images and booted both installed systems with correct `/etc/openwrt-installer-release`;
+- final `make smoke local-disk-boot-smoke` passed on OpenWrt `25.12.5`: syntax, ShellCheck, UI/PPPoE/online/install-flow and BIOS/UEFI local-disk boot; missing-disk menu path also passed;
+- VMware VNC check on 2026-08-14 visually confirmed fixed hidden PPPoE passwordbox. Frozen ISO `2b570a2e...` on 2026-08-15 was booted again on VM `10.0.77.3:5900`: exactly three GRUB entries were visually confirmed, installer default with no local `kernel` label and autostart to `/dev/sda` selection; install and disk write were not launched. Conditional installed-disk default separately passed BIOS/UEFI QEMU acceptance;
+- `make smoke` and unified `make iso-smoke` passed before publication; checksum manifest, GPT, BIOS/UEFI El Torito entries, source/initramfs compare and embedded `pv 1.9.31` checked;
+- real pseudo-TTY smoke drives a real host `whiptail`: Down/Enter, input edit, Esc/Back, password hiding, theme, shell-metacharacter safety and backend precedence/fallback;
+- on serial it is seen that live installer is driven by `/etc/inittab` on `tty1`; serial remains fallback/login channel.
 
-## Как пользоваться
+## How to use
 
-Записать ISO на USB через Rufus, balenaEtcher, Ventoy или `dd` и загрузиться с него. На локальной консоли `tty1` установщик стартует автоматически.
+Write the ISO to USB via Rufus, balenaEtcher, Ventoy or `dd` and boot from it. On the local console `tty1` the installer starts automatically.
 
-Если автозапуск не сработал или нужен ручной запуск, выполнить:
+If autostart failed or manual start is needed, run:
 
 ```sh
 owrt-install

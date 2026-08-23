@@ -9,11 +9,21 @@
 - Store only non-secret, verified facts. Do not store tokens, passwords, private keys, or raw credential contents.
 - Local continuation notes are in `LOCAL_CONTEXT.md`; this file is ignored by Git and may mention where a credential file is located, but must not contain the token value.
 
+## GitHub Language Policy
+
+- Use English only in all tracked and GitHub-visible content.
+- This includes source comments, documentation, commit messages, pull request
+  text, issue text, release notes, screenshots containing project-authored text,
+  and future planning documents.
+- Preserve literal upstream text only when it is required for compatibility or
+  accurate evidence; explain it in English.
+- `LOCAL_CONTEXT.md` is ignored local state and is not published to GitHub.
+
 ## Current Artifacts
 
 - Current published prerelease: `v1.0-beta.1`.
 - Current published release runtime: `v1.0-beta.1`. It is VM/QEMU validated, but the physical SATA/NVMe compatible-layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, and pre-ERASE power-cycle schema 4 gate remains pending and must not be represented as passed.
-- Current development runtime: `v1.0-beta.3-dev`, adding corrected block-aligned OpenWrt branding, negotiated GRUB graphics modes, and single-owner VGA/serial console arbitration on top of guarded `CUSTOM_BUILD`. It is not published.
+- Current development runtime: `v1.0-beta.3-dev`, adding corrected block-aligned OpenWrt branding, negotiated GRUB graphics modes, and single-owner VGA/serial console arbitration on top of guarded `CUSTOM_BUILD`. Its source and documentation are on `main`; no beta.3 tag or release is published.
 - Current hybrid ISO: `output/openwrt-x86-64-installer-hybrid.iso`.
 - Read the current ISO checksum from `output/sha256sums.txt`; verify the published GitHub asset digest separately after upload.
 - Historical `v1.0-alpha.9` candidate metadata remains under `release/`; do not move it.
