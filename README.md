@@ -3,7 +3,7 @@
 [![Smoke](https://github.com/woffko/openwrt-installer/actions/workflows/smoke.yml/badge.svg)](https://github.com/woffko/openwrt-installer/actions/workflows/smoke.yml)
 
 Minimal OpenWrt-based disk installer for x86_64 routers. The project builds an
-OpenWrt `25.12.5` live USB image containing a prebuilt target image. The
+OpenWrt `25.12.6` live USB image containing a prebuilt target image. The
 `owrt-install` wizard writes that payload to an SSD, NVMe, SATA, or virtual
 disk and either keeps, bounds, or expands its ext4 root filesystem. An optional boot-menu path can
 instead download and verify the latest official stable OpenWrt x86 image in
@@ -39,7 +39,7 @@ blocked unless `--allow-removable` is passed explicitly.
 
 ## Host requirements
 
-The build scripts use the official OpenWrt `25.12.5` x86/64 ImageBuilder.
+The build scripts use the official OpenWrt `25.12.6` x86/64 ImageBuilder.
 Install these host commands:
 
 ```text

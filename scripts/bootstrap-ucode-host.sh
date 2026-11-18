@@ -2,7 +2,7 @@
 
 # Build a host ucode interpreter with the fs, math, and uci modules for the
 # foreign-import smoke tests. Sources are pinned to the commits shipped by the
-# OpenWrt 25.12.5 packages (ucode, libubox, uci) and verified by SHA-256.
+# OpenWrt 25.12.6 packages (ucode, libubox, uci) and verified by SHA-256.
 # No root access is required: when json-c development files are missing, the
 # Debian/Ubuntu packages are downloaded and unpacked into the build tree.
 
@@ -11,10 +11,10 @@ set -eu
 # shellcheck source=scripts/common.sh
 . "$(dirname "$0")/common.sh"
 
-UCODE_COMMIT="85922056ef7abeace3cca3ab28bc1ac2d88e31b1"
-UCODE_SHA256="54dda1e8a2757710c285659e42336f5054f1825f20d01a4016245bbf877f6da7"
-LIBUBOX_COMMIT="7dd127841e82eb1cfb61185da37dde7b9bd9ba6d"
-LIBUBOX_SHA256="7599cd1818c89714cc19e53f8c65983e5b552d0fe363055bc0e150a4254381ee"
+UCODE_COMMIT="b885dd0fe1e974551fb1233ca5f3aa74d80b74d9"
+UCODE_SHA256="0fdc7fade30dec8e1ce0feae216f27c69cfb51ce6a43aa9e0ffcfecf23900a91"
+LIBUBOX_COMMIT="ff13b89e82e64cdd7853419504e51ec0c7e487e0"
+LIBUBOX_SHA256="5c1874067d62a9551d9e7b6f719858acf7275f7b06b21acb01468d3db18a406c"
 UCI_COMMIT="66127cd76c5d0bd46d5a90302cc6110f53a4e2f8"
 UCI_SHA256="3c29f63e67c548e2662c77814e1c692cef99926ebe135fc6a185ca925d4b0abe"
 
@@ -86,9 +86,9 @@ else
 fi
 export PKG_CONFIG_PATH="$pkgconfig_dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
-fetch libubox.tar.gz "https://github.com/openwrt/libubox/archive/$LIBUBOX_COMMIT.tar.gz" "$LIBUBOX_SHA256"
-fetch uci.tar.gz "https://github.com/openwrt/uci/archive/$UCI_COMMIT.tar.gz" "$UCI_SHA256"
-fetch ucode.tar.gz "https://github.com/jow-/ucode/archive/$UCODE_COMMIT.tar.gz" "$UCODE_SHA256"
+fetch "libubox-$LIBUBOX_COMMIT.tar.gz" "https://github.com/openwrt/libubox/archive/$LIBUBOX_COMMIT.tar.gz" "$LIBUBOX_SHA256"
+fetch "uci-$UCI_COMMIT.tar.gz" "https://github.com/openwrt/uci/archive/$UCI_COMMIT.tar.gz" "$UCI_SHA256"
+fetch "ucode-$UCODE_COMMIT.tar.gz" "https://github.com/jow-/ucode/archive/$UCODE_COMMIT.tar.gz" "$UCODE_SHA256"
 
 cmake_build() {
 	cmake_src="$work_dir/$1"
@@ -104,15 +104,15 @@ cmake_build() {
 }
 
 log "Building libubox $LIBUBOX_COMMIT"
-unpack libubox.tar.gz libubox
+unpack "libubox-$LIBUBOX_COMMIT.tar.gz" libubox
 cmake_build libubox -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF -DUNIT_TESTING=OFF
 
 log "Building uci $UCI_COMMIT"
-unpack uci.tar.gz uci
+unpack "uci-$UCI_COMMIT.tar.gz" uci
 cmake_build uci -DBUILD_LUA=OFF -DUNIT_TESTING=OFF
 
 log "Building ucode $UCODE_COMMIT"
-unpack ucode.tar.gz ucode
+unpack "ucode-$UCODE_COMMIT.tar.gz" ucode
 cmake_build ucode \
 	-DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DUCI_SUPPORT=ON \
 	-DUBUS_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \

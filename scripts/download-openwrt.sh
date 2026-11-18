@@ -16,6 +16,7 @@ archive="$BUILD_DIR/cache/$IMAGEBUILDER_ARCHIVE"
 
 case "$OPENWRT_VERSION" in
 	25.12.5) expected="$IMAGEBUILDER_SHA256_25_12_5" ;;
+	25.12.6) expected="$IMAGEBUILDER_SHA256_25_12_6" ;;
 	*) die "No pinned ImageBuilder checksum for OpenWrt $OPENWRT_VERSION" ;;
 esac
 

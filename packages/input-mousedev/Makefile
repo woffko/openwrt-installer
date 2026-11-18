@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=input-mousedev
-PKG_VERSION:=6.12.94
+PKG_VERSION:=6.12.112
 PKG_RELEASE:=1
 
 PKG_SOURCE:=mousedev-$(PKG_VERSION).c

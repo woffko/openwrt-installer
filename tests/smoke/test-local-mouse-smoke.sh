@@ -123,7 +123,7 @@ assert_contains "$PROJECT_DIR/packages/newt-gpm/patches/030-multiline-backtitle.
 	"newtDrawRootText(column, row++, line)"
 assert_contains "$PROJECT_DIR/packages/newt-gpm/patches/030-multiline-backtitle.patch" \
 	"SLtt_Screen_Rows - backtitleRows"
-assert_contains "$MOUSEDEV_PACKAGE" "PKG_VERSION:=6.12.94"
+assert_contains "$MOUSEDEV_PACKAGE" "PKG_VERSION:=6.12.112"
 assert_contains "$MOUSEDEV_PACKAGE" "mousedev.ko"
 # shellcheck disable=SC2016 # Assert literal OpenWrt make syntax.
 assert_contains "$MOUSEDEV_PACKAGE" 'AUTOLOAD:=$(call AutoProbe,mousedev)'

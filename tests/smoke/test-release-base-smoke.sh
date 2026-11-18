@@ -29,11 +29,11 @@ assert_not_contains() {
 	fi
 }
 
-assert_contains "$COMMON" "OPENWRT_VERSION=\"\${OPENWRT_VERSION:-25.12.5}\""
-assert_contains "$COMMON" 'IMAGEBUILDER_SHA256_25_12_5="313221253d9bac534e4a4ee6492a4941b4ba0f43200eceb8d16a4785470ae9df"'
-assert_contains "$DOWNLOAD" "25.12.5) expected=\"\$IMAGEBUILDER_SHA256_25_12_5\""
-assert_contains "$MOUSE_BUILD" 'SDK_SHA256="0c8df0151a1e88feb7c03d694d61f6a18d51872815b7c811d76e2b77504d5e9c"'
-assert_contains "$MOUSEDEV_PACKAGE" 'PKG_VERSION:=6.12.94'
+assert_contains "$COMMON" "OPENWRT_VERSION=\"\${OPENWRT_VERSION:-25.12.6}\""
+assert_contains "$COMMON" 'IMAGEBUILDER_SHA256_25_12_6="a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b"'
+assert_contains "$DOWNLOAD" "25.12.6) expected=\"\$IMAGEBUILDER_SHA256_25_12_6\""
+assert_contains "$MOUSE_BUILD" 'SDK_SHA256="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"'
+assert_contains "$MOUSEDEV_PACKAGE" 'PKG_VERSION:=6.12.112'
 assert_contains "$GRUB_CONFIG" 'menuentry "OpenWrt x86 Installer"'
 assert_contains "$GRUB_CONFIG" 'menuentry "Boot installed OpenWrt from local disk"'
 assert_contains "$GRUB_CONFIG" 'menuentry "OpenWrt x86 Installer (serial 115200 8N1)"'

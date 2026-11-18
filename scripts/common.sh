@@ -13,7 +13,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_DIR/output}"
 # and make GNU find reject -execdir during rootfs preparation.
 PATH="$BUILD_DIR/host-tools/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
-OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.5}"
+OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.6}"
 INSTALLER_VERSION="${INSTALLER_VERSION:-v1.0-beta.3-dev}"
 PROFILE="generic"
 IMAGE_TYPE="ext4-combined-efi"
@@ -23,6 +23,8 @@ IMAGEBUILDER_DIR="$BUILD_DIR/openwrt-imagebuilder-${OPENWRT_VERSION}-x86-64.Linu
 IMAGEBUILDER_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/x86/64/${IMAGEBUILDER_ARCHIVE}"
 # shellcheck disable=SC2034 # Used by scripts that source this file.
 IMAGEBUILDER_SHA256_25_12_5="313221253d9bac534e4a4ee6492a4941b4ba0f43200eceb8d16a4785470ae9df"
+# shellcheck disable=SC2034 # Used by scripts that source this file.
+IMAGEBUILDER_SHA256_25_12_6="a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b"
 
 log() {
 	printf '[owrt-installer] %s\n' "$*" >&2
