@@ -3,160 +3,278 @@
 // Device references are placeholders "${port:<freebsd port>}" that the
 // first-boot applier resolves to the current Linux device by MAC address.
 // Every decision is recorded in the report as converted, approximated, or
-// skipped.
+// skipped. Domain translators (fw.uc, vpn.uc, services.uc) share one
+// context object.
 
 'use strict';
 
-import { is_ipv4, is_ipv6, ip2int, netmask, network_of, in_subnet } from './model.uc';
+import {
+	is_ipv4, is_ipv6, ip2int, netmask, network_of, in_subnet, valid_hostname, valid_domain
+} from './util.uc';
+import * as fw from './fw.uc';
+import * as vpn from './vpn.uc';
+import * as services from './services.uc';
 
-function san_name(s, max) {
-	s = replace(s ?? '', /[^A-Za-z0-9 ._:\/()-]/g, '');
+const LAGG_POLICY = {
+	failover: 'active-backup', lacp: '802.3ad', loadbalance: 'balance-xor',
+	roundrobin: 'balance-rr', broadcast: 'broadcast',
+};
 
-	return substr(trim(s), 0, max ?? 64);
+const LAGG_HASH = { l2: 'layer2', 'l2,l3': 'layer2+3', l3: 'layer2+3', 'l3,l4': 'layer3+4', 'l2,l3,l4': 'layer3+4' };
+
+function strip(values) {
+	let out = {};
+
+	for (let k, v in values)
+		if (v != null)
+			out[k] = v;
+
+	return out;
 }
 
-function valid_hostname(s) {
-	return s != null && match(s, /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/);
-}
+function make_ctx(model, mapping, opts) {
+	let ctx = {
+		model, mapping, opts,
+		catalog: opts.catalog,
+		ops: [],
+		rep: { converted: [], approximated: [], skipped: [] },
+		ifs: {}, order: [], zone_of: {}, groups: {}, extra_zones: [], vpn_ifaces: {},
+		dhcp_on: {}, uplinks: [], needed: {}, recommended: {}, passwordless: [],
+		packages_report: [], netdevs: {}, netdev_order: [],
+		anti_lockout: model.anti_lockout,
+	};
 
-function valid_domain(s) {
-	return s != null && length(s) <= 253 &&
-		match(s, /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/);
-}
+	ctx.conv = (msg) => push(ctx.rep.converted, msg);
+	ctx.approx = (msg) => push(ctx.rep.approximated, msg);
+	ctx.skip = (msg) => push(ctx.rep.skipped, msg);
+	ctx.need = (f) => { ctx.needed[f] = true; };
+	ctx.recommend = (f) => { ctx.recommended[f] = true; };
 
-function port_ok(p) {
-	return p != null && match(p, /^[0-9]{1,5}(-[0-9]{1,5})?$/);
-}
-
-export function translate(model, mapping, opts) {
-	opts ??= {};
-
-	let ops = [];
-	let rep = { converted: [], approximated: [], skipped: [] };
-	let ifs = {};
-	let order = [];
-	let vlan_done = {};
-	let bridge_lan = null;
-
-	function conv(msg) { push(rep.converted, msg); }
-	function approx(msg) { push(rep.approximated, msg); }
-	function skip(msg) { push(rep.skipped, msg); }
-
-	function op(config, kind, a, b, c) {
+	ctx.op = function(config, kind, a, b, c) {
 		if (kind == 'section')
-			push(ops, { config, op: 'section', name: a, type: b, values: c });
+			push(ctx.ops, { config, op: 'section', name: a, type: b, values: strip(c) });
 		else if (kind == 'add')
-			push(ops, { config, op: 'add', type: a, values: b });
+			push(ctx.ops, { config, op: 'add', type: a, values: strip(b) });
 		else if (kind == 'first')
-			push(ops, { config, op: 'first', type: a, values: b });
+			push(ctx.ops, { config, op: 'first', type: a, values: strip(b) });
 		else if (kind == 'clear')
-			push(ops, { config, op: 'clear', types: a, keep: b ?? [] });
-	}
+			push(ctx.ops, { config, op: 'clear', types: a, keep: b ?? [] });
+	};
 
-	let disabled_ports = {};
-
-	for (let p in mapping.disabled ?? [])
-		disabled_ports[p] = true;
-
-	// Resolve a FreeBSD device to an OpenWrt L2 device expression.
-	function l2dev(dev, depth) {
-		if (depth > 4 || dev == null)
-			return { error: 'device chain is too deep' };
-
-		let d = model.devices[dev];
-
-		if (!d) {
-			if (disabled_ports[dev])
-				return { error: `port ${dev} was excluded by the user` };
-
-			if (mapping.ports[dev])
-				return { dev: `\${port:${dev}}`, port: dev };
-
-			return { error: `port ${dev} is not mapped to a network device` };
+	// A VPN interface gets its own zone and joins an interface group.
+	ctx.vpn_zone = function(iface, group) {
+		if (!ctx.zone_of[iface]) {
+			ctx.zone_of[iface] = iface;
+			push(ctx.extra_zones, { name: iface, networks: [ iface ] });
 		}
 
-		if (d.type == 'vlan') {
-			let parent = l2dev(d.parent, depth + 1);
+		ctx.groups[group] ??= [];
+		push(ctx.groups[group], iface);
+	};
 
-			if (parent.error)
-				return parent;
+	return ctx;
+}
 
-			let name = `${parent.dev}.${d.tag}`;
+// Network devices ----------------------------------------------------------
 
-			if (!vlan_done[name]) {
-				vlan_done[name] = true;
-				op('network', 'add', 'device', { type: '8021q', ifname: parent.dev, vid: `${d.tag}`, name });
-				conv(`VLAN ${d.tag} on ${d.parent} (${dev}) -> 802.1Q device on the mapped port.`);
-			}
-
-			return { dev: name, port: parent.port, vlan: true };
-		}
-
-		if (d.type == 'pppoe')
-			return l2dev(d.parent, depth + 1);
-
-		return { error: `${d.kind ?? d.type} device ${dev} is not supported yet` };
+function netdev(ctx, name, sid, values) {
+	if (!ctx.netdevs[name]) {
+		ctx.netdevs[name] = { sid, values: { name, ...values } };
+		push(ctx.netdev_order, name);
 	}
 
-	op('network', 'clear', [ 'interface', 'device', 'route', 'route6' ], [ 'loopback' ]);
-	op('dhcp', 'clear', [ 'dhcp', 'host', 'domain' ]);
-	op('firewall', 'clear', [ 'zone', 'forwarding', 'redirect' ]);
+	return ctx.netdevs[name];
+}
 
-	let gw_by_name = {};
+function l2dev(ctx, dev, depth) {
+	let model = ctx.model;
+	let mapping = ctx.mapping;
 
-	for (let g in model.gateways)
-		gw_by_name[g.name] = g;
+	if (depth > 4 || dev == null)
+		return { error: 'device chain is too deep' };
 
-	// Interfaces ----------------------------------------------------------
+	let d = model.devices[dev];
+
+	if (!d) {
+		if (dev in (mapping.disabled ?? []))
+			return { error: `port ${dev} was excluded by the user` };
+
+		if (mapping.ports[dev])
+			return { dev: `\${port:${dev}}`, port: dev };
+
+		return { error: `port ${dev} is not mapped to a network device` };
+	}
+
+	if (d.type == 'vlan') {
+		let parent = l2dev(ctx, d.parent, depth + 1);
+
+		if (parent.error)
+			return parent;
+
+		let name = `${parent.dev}.${d.tag}`;
+
+		if (!ctx.netdevs[name]) {
+			netdev(ctx, name, null, { type: '8021q', ifname: parent.dev, vid: `${d.tag}` });
+			ctx.conv(`VLAN ${d.tag} on ${d.parent} (${dev}) -> 802.1Q device on ${parent.bond ?? 'the mapped port'}.`);
+		}
+
+		return { dev: name, port: parent.port, vlan: true };
+	}
+
+	if (d.type == 'pppoe')
+		return l2dev(ctx, d.parent, depth + 1);
+
+	if (d.type == 'lagg') {
+		let policy = LAGG_POLICY[d.proto];
+		let m = match(dev, /([0-9]+)$/);
+		let name = `bond${m ? m[1] : '0'}`;
+
+		if (ctx.netdevs[name])
+			return { dev: name, port: join('+', d.members), bond: name };
+
+		if (!policy)
+			return { error: `LAGG protocol "${d.proto}" is not supported` };
+
+		let ports = [];
+
+		for (let p in d.members) {
+			let r = l2dev(ctx, p, depth + 1);
+
+			if (r.error || r.vlan)
+				return { error: `LAGG ${dev} member ${p}: ${r.error ?? 'VLAN members are not supported'}` };
+
+			push(ports, r.dev);
+		}
+
+		let vals = { type: 'bonding', ports, policy, monitor_mode: 'mii', monitor_interval: '100' };
+
+		if (policy == 'active-backup')
+			vals.primary = ports[0];
+
+		if (policy == '802.3ad' || policy == 'balance-xor')
+			vals.xmit_hash_policy = LAGG_HASH[replace(d.hash ?? 'l2,l3', / /g, '')] ?? 'layer2+3';
+
+		netdev(ctx, name, name, vals);
+		ctx.need('bonding');
+		ctx.conv(`LAGG ${dev} "${d.descr}" (${d.proto}: ${join(', ', d.members)}) -> bonding device ${name} (${policy}).`);
+
+		return { dev: name, port: join('+', d.members), bond: name };
+	}
+
+	return { error: `${d.kind ?? d.type} device ${dev} is not supported here` };
+}
+
+// Interfaces ----------------------------------------------------------------
+
+function iface_by_key(model, key) {
+	for (let i in model.interfaces)
+		if (i.key == key)
+			return i;
+
+	return null;
+}
+
+function translate_interfaces(ctx) {
+	let model = ctx.model;
+	let ifs = ctx.ifs;
+	let order = ctx.order;
+	let gw_by_name = ctx.gw_by_name;
+	let bridge_member = {};
+
+	for (let i in model.interfaces) {
+		let d = model.devices[i.device];
+
+		if (i.enabled && d?.type == 'bridge')
+			for (let m in d.members)
+				bridge_member[m] = i.key;
+	}
 
 	for (let i in model.interfaces) {
 		let label = `${uc(i.key)} "${i.descr}" (${i.device})`;
 
+		if (i.kind != 'network') {
+			if (i.enabled)
+				ctx.vpn_ifaces[i.key] = i.device;
+
+			continue;
+		}
+
+		if (bridge_member[i.key]) {
+			ctx.conv(`${label}: member of the bridge on ${bridge_member[i.key]}.`);
+			continue;
+		}
+
 		if (!i.enabled) {
-			skip(`${label}: disabled in the source configuration.`);
+			ctx.skip(`${label}: disabled in the source configuration.`);
 			continue;
 		}
 
 		if (i.ipv4.mode == 'unsupported') {
-			skip(`${label}: IPv4 type "${i.ipv4.value}" is not supported.`);
+			ctx.skip(`${label}: IPv4 type "${i.ipv4.value}" is not supported.`);
 			continue;
 		}
 
-		let l2 = l2dev(i.device, 0);
+		let dev = model.devices[i.device];
+		let l2;
+		let netname;
 
-		if (l2.error) {
-			skip(`${label}: ${l2.error}.`);
-			continue;
+		if (dev?.type == 'bridge') {
+			let ports = [];
+			let names = [];
+			let err = null;
+
+			for (let m in dev.members) {
+				let mi = iface_by_key(model, m);
+				let r = mi ? l2dev(ctx, mi.device, 0) : { error: `member ${m} does not exist` };
+
+				if (r.error) {
+					err = r.error;
+					break;
+				}
+
+				push(ports, r.dev);
+				push(names, r.port);
+			}
+
+			if (err) {
+				ctx.skip(`${label}: bridge member ${err}.`);
+				continue;
+			}
+
+			netname = i.key == 'lan' ? 'br-lan' : `br-${i.key}`;
+			netdev(ctx, netname, i.key == 'lan' ? 'br_lan' : `br_${i.key}`, { type: 'bridge', ports, stp: dev.stp ? '1' : null });
+			l2 = { dev: netname, port: join('+', names) };
+			ctx.conv(`Bridge ${i.device} "${dev.descr}" (${join(', ', dev.members)}) -> ${netname}.`);
 		}
+		else {
+			l2 = l2dev(ctx, i.device, 0);
 
-		let netdev = l2.dev;
-		let values = {};
+			if (l2.error) {
+				ctx.skip(`${label}: ${l2.error}.`);
+				continue;
+			}
 
-		if (i.key == 'lan') {
-			bridge_lan = { name: 'br-lan', type: 'bridge', ports: [ l2.dev ] };
-			netdev = 'br-lan';
+			netname = l2.dev;
+
+			if (i.key == 'lan') {
+				netdev(ctx, 'br-lan', 'br_lan', { type: 'bridge', ports: [ l2.dev ] });
+				netname = 'br-lan';
+			}
 		}
 
 		if (i.spoofmac || i.mtu) {
-			let devvals = {};
+			let nd = ctx.netdevs[netname] ?? netdev(ctx, netname, null, {});
 
 			if (i.spoofmac)
-				devvals.macaddr = i.spoofmac;
+				nd.values.macaddr = i.spoofmac;
 
 			if (i.mtu)
-				devvals.mtu = `${i.mtu}`;
+				nd.values.mtu = `${i.mtu}`;
 
-			if (netdev == 'br-lan')
-				for (let k, v in devvals)
-					bridge_lan[k] = v;
-			else
-				op('network', 'add', 'device', { name: netdev, ...devvals });
-
-			conv(`${label}: MTU/MAC override.`);
+			ctx.conv(`${label}: MTU/MAC override.`);
 		}
 
-		values.device = netdev;
-
+		let values = { device: netname };
 		let wanlike = (i.key == 'wan' || i.ipv4.mode == 'dhcp' || i.ipv4.mode == 'pppoe' || i.gateway != null);
 		let address = '';
 
@@ -171,7 +289,7 @@ export function translate(model, mapping, opts) {
 			if (g?.address && g.family == 4 && in_subnet(g.address, i.ipv4.address, i.ipv4.prefix))
 				values.gateway = g.address;
 			else if (i.gateway && i.gateway != 'none')
-				approx(`${label}: gateway "${i.gateway}" could not be resolved to an on-link IPv4 address.`);
+				ctx.approx(`${label}: gateway "${i.gateway}" could not be resolved to an on-link IPv4 address.`);
 		}
 		else if (i.ipv4.mode == 'dhcp') {
 			values.proto = 'dhcp';
@@ -184,12 +302,12 @@ export function translate(model, mapping, opts) {
 			let ppp = model.devices[i.device];
 
 			if (ppp?.type != 'pppoe') {
-				skip(`${label}: PPPoE device settings were not found.`);
+				ctx.skip(`${label}: PPPoE device settings were not found.`);
 				continue;
 			}
 
 			if (match(ppp.username ?? '', /[[:cntrl:]]/) || match(ppp.password ?? '', /[[:cntrl:]]/)) {
-				skip(`${label}: PPPoE credentials contain control characters.`);
+				ctx.skip(`${label}: PPPoE credentials contain control characters.`);
 				continue;
 			}
 
@@ -204,7 +322,7 @@ export function translate(model, mapping, opts) {
 				values.mtu = `${ppp.mtu}`;
 
 			if (length(ppp.extra_ports))
-				approx(`${label}: multilink PPP ports ${join(', ', ppp.extra_ports)} are ignored.`);
+				ctx.approx(`${label}: multilink PPP ports ${join(', ', ppp.extra_ports)} are ignored.`);
 
 			values.ipv6 = (i.ipv6.mode == 'dhcp6' || i.ipv6.mode == 'slaac') ? 'auto' : '0';
 			address = 'PPPoE';
@@ -218,17 +336,17 @@ export function translate(model, mapping, opts) {
 
 		if (i.ipv6.mode == 'dhcp6' || i.ipv6.mode == 'slaac') {
 			if (i.ipv4.mode == 'pppoe') {
-				conv(`${label}: IPv6 over PPPoE (automatic DHCPv6 child interface).`);
+				ctx.conv(`${label}: IPv6 over PPPoE (automatic DHCPv6 child interface).`);
 			}
 			else {
 				v6name = `${i.key}6`;
 				push(order, v6name);
-				ifs[v6name] = { key: v6name, values: { device: netdev, proto: 'dhcpv6', reqaddress: 'try', reqprefix: 'auto' }, v6: true };
+				ifs[v6name] = { key: v6name, values: { device: netname, proto: 'dhcpv6', reqaddress: 'try', reqprefix: 'auto' }, v6: true };
 
 				if (i.ipv6.mode == 'slaac')
-					approx(`${label}: SLAAC is mapped to a DHCPv6 client.`);
+					ctx.approx(`${label}: SLAAC is mapped to a DHCPv6 client.`);
 				else
-					conv(`${label}: DHCPv6 client as interface ${v6name}.`);
+					ctx.conv(`${label}: DHCPv6 client as interface ${v6name}.`);
 			}
 		}
 		else if (i.ipv6.mode == 'track6') {
@@ -239,7 +357,7 @@ export function translate(model, mapping, opts) {
 			if (pid > 0)
 				values.ip6hint = sprintf('%x', pid);
 
-			conv(`${label}: tracked IPv6 prefix -> ip6assign.`);
+			ctx.conv(`${label}: tracked IPv6 prefix -> ip6assign.`);
 		}
 		else if (i.ipv6.mode == 'static') {
 			values.ip6addr = `${i.ipv6.address}/${i.ipv6.prefix}`;
@@ -249,22 +367,26 @@ export function translate(model, mapping, opts) {
 			if (g?.address && g.family == 6)
 				values.ip6gw = g.address;
 
-			conv(`${label}: static IPv6 address.`);
+			ctx.conv(`${label}: static IPv6 address.`);
 		}
 		else if (i.ipv6.mode == 'unsupported') {
-			skip(`${label}: IPv6 type "${i.ipv6.value}" is not supported.`);
+			ctx.skip(`${label}: IPv6 type "${i.ipv6.value}" is not supported.`);
 		}
 
-		if (i.blockpriv || i.blockbogons)
-			skip(`${label}: "block private/bogon networks" has no direct equivalent.`);
-
 		push(order, i.key);
-		ifs[i.key] = { key: i.key, descr: i.descr, values, wanlike, v6name, port: l2.port, address, ipv4: i.ipv4 };
-		conv(`${label} -> ${i.key}: ${values.proto}${address != '' ? ' ' + address : ''}.`);
+		ifs[i.key] = { key: i.key, descr: i.descr, values, wanlike, v6name, port: l2.port, address, ipv4: i.ipv4, src: i };
+		ctx.zone_of[i.key] = i.key;
+		ctx.conv(`${label} -> ${i.key}: ${values.proto}${address != '' ? ' ' + address : ''}.`);
 	}
 
+	// Filter rules on bridge members apply to the bridge zone.
+	for (let m, b in bridge_member)
+		if (ctx.zone_of[b]) {
+			ctx.zone_of[m] = b;
+		}
+
 	if (!ifs.lan)
-		approx('The source has no enabled LAN interface; OpenWrt LAN conventions (br-lan) are not used.');
+		ctx.approx('The source has no enabled LAN interface; OpenWrt LAN conventions (br-lan) are not used.');
 
 	// Uplink metrics: keep the source default WAN preferred.
 	let uplinks = filter(order, (k) => ifs[k].wanlike && !ifs[k].v6);
@@ -285,62 +407,74 @@ export function translate(model, mapping, opts) {
 				metric += 10;
 			}
 
-		approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics. Gateway groups and failover are not converted.`);
+		ctx.approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics. Gateway groups and failover are not converted.`);
 	}
 
-	if (bridge_lan)
-		op('network', 'section', 'br_lan', 'device', bridge_lan);
+	ctx.uplinks = uplinks;
+}
 
-	for (let k in order)
-		op('network', 'section', k, 'interface', ifs[k].values);
+function emit_network(ctx) {
+	for (let name in ctx.netdev_order) {
+		let nd = ctx.netdevs[name];
 
-	// Static routes ---------------------------------------------------------
+		if (nd.sid)
+			ctx.op('network', 'section', nd.sid, 'device', nd.values);
+		else
+			ctx.op('network', 'add', 'device', nd.values);
+	}
 
-	for (let r in model.routes) {
+	for (let k in ctx.order)
+		ctx.op('network', 'section', k, 'interface', ctx.ifs[k].values);
+}
+
+// Routes, DHCP, DNS, system --------------------------------------------------
+
+function translate_routes(ctx) {
+	for (let r in ctx.model.routes) {
 		let label = `Route ${r.address}/${r.prefix} via ${r.gateway}`;
 
 		if (!r.enabled) {
-			skip(`${label}: disabled in the source configuration.`);
+			ctx.skip(`${label}: disabled in the source configuration.`);
 			continue;
 		}
 
-		let g = gw_by_name[r.gateway];
+		let g = ctx.gw_by_name[r.gateway];
 
-		if (!g?.address || !ifs[g.interface]) {
-			skip(`${label}: gateway or its interface was not converted.`);
+		if (!g?.address || !ctx.ifs[g.interface]) {
+			ctx.skip(`${label}: gateway or its interface was not converted.`);
 			continue;
 		}
 
 		if (r.family == 4)
-			op('network', 'add', 'route', { interface: g.interface, target: r.address, netmask: netmask(r.prefix), gateway: g.address });
+			ctx.op('network', 'add', 'route', { interface: g.interface, target: r.address, netmask: netmask(r.prefix), gateway: g.address });
 		else
-			op('network', 'add', 'route6', { interface: g.interface, target: `${r.address}/${r.prefix}`, gateway: g.address });
+			ctx.op('network', 'add', 'route6', { interface: g.interface, target: `${r.address}/${r.prefix}`, gateway: g.address });
 
-		conv(`${label} (${g.address} on ${g.interface}).`);
+		ctx.conv(`${label} (${g.address} on ${g.interface}).`);
 	}
+}
 
-	// DHCP ------------------------------------------------------------------
+function translate_dhcp(ctx) {
+	let ifs = ctx.ifs;
+	let dhcp_on = ctx.dhcp_on;
 
-	let dhcp_on = {};
-	let dnsmasq_enabled = true;
-
-	for (let d in model.dhcp) {
+	for (let d in ctx.model.dhcp) {
 		let i = ifs[d.interface];
 		let label = `DHCP ${d.start}-${d.end} on ${d.interface}`;
 
 		if (!i) {
-			skip(`${label}: interface was not converted.`);
+			ctx.skip(`${label}: interface was not converted.`);
 			continue;
 		}
 
 		if (i.ipv4?.mode != 'static' || !in_subnet(d.start, i.ipv4.address, i.ipv4.prefix) ||
 		    !in_subnet(d.end, i.ipv4.address, i.ipv4.prefix) || ip2int(d.end) < ip2int(d.start)) {
-			skip(`${label}: range does not fit the interface subnet.`);
+			ctx.skip(`${label}: range does not fit the interface subnet.`);
 			continue;
 		}
 
-		if (dhcp_on[d.interface]) {
-			approx(`${label}: additional range ignored; OpenWrt uses one pool per interface.`);
+		if (exists(dhcp_on, d.interface)) {
+			ctx.approx(`${label}: additional range ignored; OpenWrt uses one pool per interface.`);
 			continue;
 		}
 
@@ -360,12 +494,12 @@ export function translate(model, mapping, opts) {
 			vals.dhcpv6 = 'server';
 		}
 
-		op('dhcp', 'section', d.interface, 'dhcp', vals);
+		ctx.op('dhcp', 'section', d.interface, 'dhcp', vals);
 		dhcp_on[d.interface] = d.enabled;
-		conv(`${label}${d.enabled ? '' : ' (disabled)'} -> start ${vals.start}, limit ${vals.limit}.`);
+		ctx.conv(`${label}${d.enabled ? '' : ' (disabled)'} -> start ${vals.start}, limit ${vals.limit}.`);
 	}
 
-	for (let k in order) {
+	for (let k in ctx.order) {
 		if (exists(dhcp_on, k) || ifs[k].v6)
 			continue;
 
@@ -378,14 +512,14 @@ export function translate(model, mapping, opts) {
 			vals.dhcpv4 = 'disabled';
 		}
 
-		op('dhcp', 'section', k, 'dhcp', vals);
+		ctx.op('dhcp', 'section', k, 'dhcp', vals);
 	}
 
-	for (let l in model.static_leases) {
+	for (let l in ctx.model.static_leases) {
 		let label = `Static lease ${l.mac}${l.ip ? ' -> ' + l.ip : ''}`;
 
 		if (!l.ip) {
-			skip(`${label}: no IPv4 address.`);
+			ctx.skip(`${label}: no IPv4 address.`);
 			continue;
 		}
 
@@ -394,55 +528,56 @@ export function translate(model, mapping, opts) {
 		if (valid_hostname(l.hostname))
 			vals.name = l.hostname;
 
-		op('dhcp', 'add', 'host', vals);
-		conv(`${label}${vals.name ? ' (' + vals.name + ')' : ''}.`);
+		ctx.op('dhcp', 'add', 'host', vals);
+		ctx.conv(`${label}${vals.name ? ' (' + vals.name + ')' : ''}.`);
 	}
+}
 
-	// DNS --------------------------------------------------------------------
-
+function translate_dns(ctx) {
+	let model = ctx.model;
 	let dnsmasq = {};
 	let servers = [];
 
 	if (valid_domain(model.system.domain)) {
 		dnsmasq.domain = model.system.domain;
 		dnsmasq.local = `/${model.system.domain}/`;
-		conv(`Local domain ${model.system.domain}.`);
+		ctx.conv(`Local domain ${model.system.domain}.`);
 	}
 
 	for (let h in model.dns_hosts) {
 		let name = h.domain ? `${h.host}.${h.domain}` : h.host;
 
 		if (!valid_domain(name)) {
-			skip(`DNS host override "${name}": invalid name.`);
+			ctx.skip(`DNS host override "${name}": invalid name.`);
 			continue;
 		}
 
-		op('dhcp', 'add', 'domain', { name, ip: h.ip });
-		conv(`DNS host override ${name} -> ${h.ip}.`);
+		ctx.op('dhcp', 'add', 'domain', { name, ip: h.ip });
+		ctx.conv(`DNS host override ${name} -> ${h.ip}.`);
 	}
 
 	for (let d in model.dns_domains) {
 		if (!valid_domain(d.domain)) {
-			skip(`DNS domain override "${d.domain}": invalid name.`);
+			ctx.skip(`DNS domain override "${d.domain}": invalid name.`);
 			continue;
 		}
 
 		push(servers, `/${d.domain}/${d.server}`);
 
 		if (d.tls)
-			approx(`DNS domain override ${d.domain} used DNS over TLS; it is forwarded in plain DNS.`);
+			ctx.approx(`DNS domain override ${d.domain} used DNS over TLS; it is forwarded in plain DNS.`);
 		else
-			conv(`DNS domain override ${d.domain} -> ${d.server}.`);
+			ctx.conv(`DNS domain override ${d.domain} -> ${d.server}.`);
 	}
 
 	if (length(model.system.dns)) {
 		push(servers, ...model.system.dns);
 
 		if (model.system.dns_allow_override)
-			approx(`Upstream DNS servers ${join(', ', model.system.dns)} are added to the servers learned from the uplink.`);
+			ctx.approx(`Upstream DNS servers ${join(', ', model.system.dns)} are added to the servers learned from the uplink.`);
 		else {
 			dnsmasq.noresolv = '1';
-			conv(`Upstream DNS servers ${join(', ', model.system.dns)} (uplink DNS ignored).`);
+			ctx.conv(`Upstream DNS servers ${join(', ', model.system.dns)} (uplink DNS ignored).`);
 		}
 	}
 
@@ -450,225 +585,147 @@ export function translate(model, mapping, opts) {
 		dnsmasq.server = servers;
 
 	if (length(keys(dnsmasq)))
-		op('dhcp', 'first', 'dnsmasq', dnsmasq);
+		ctx.op('dhcp', 'first', 'dnsmasq', dnsmasq);
+}
 
-	// System ---------------------------------------------------------------
-
+function translate_system(ctx) {
+	let model = ctx.model;
 	let sys = {};
 
 	if (valid_hostname(model.system.hostname)) {
 		sys.hostname = model.system.hostname;
-		conv(`Hostname ${model.system.hostname}.`);
+		ctx.conv(`Hostname ${model.system.hostname}.`);
 	}
 
 	if (model.system.timezone) {
-		let tz = opts.zoneinfo?.[model.system.timezone];
+		let tz = ctx.opts.zoneinfo?.[model.system.timezone];
 
 		if (tz) {
 			sys.zonename = model.system.timezone;
 			sys.timezone = tz;
-			conv(`Time zone ${model.system.timezone}.`);
+			ctx.conv(`Time zone ${model.system.timezone}.`);
 		}
 		else {
-			skip(`Time zone "${model.system.timezone}" is unknown to this OpenWrt release; UTC is kept.`);
+			ctx.skip(`Time zone "${model.system.timezone}" is unknown to this OpenWrt release; UTC is kept.`);
 		}
 	}
 
 	if (length(keys(sys)))
-		op('system', 'first', 'system', sys);
+		ctx.op('system', 'first', 'system', sys);
 
 	let ntp = filter(model.system.ntp, (s) => valid_domain(s) || is_ipv4(s) || is_ipv6(s));
 
 	if (length(ntp)) {
-		op('system', 'section', 'ntp', 'timeserver', { enabled: '1', server: ntp });
-		conv(`NTP servers ${join(', ', ntp)}.`);
+		ctx.op('system', 'section', 'ntp', 'timeserver', { enabled: '1', server: ntp });
+		ctx.conv(`NTP servers ${join(', ', ntp)}.`);
+	}
+}
+
+// Packages -------------------------------------------------------------------
+
+function resolve_packages(ctx) {
+	let cat = ctx.catalog ?? { features: {} };
+	let required = {};
+	let recommended = {};
+	let external = {};
+
+	function add(set, f) {
+		let e = cat.features?.[f];
+
+		for (let p in e?.packages ?? [])
+			set[p] = true;
+
+		for (let p in e?.external ?? [])
+			external[p] = set === required ? 'required' : (external[p] ?? 'recommended');
 	}
 
-	// Firewall -------------------------------------------------------------
+	for (let f in keys(ctx.needed))
+		add(required, f);
 
-	let zones = [];
+	for (let f in keys(ctx.recommended))
+		if (!ctx.needed[f])
+			add(recommended, f);
 
-	for (let k in order) {
-		let i = ifs[k];
-
-		if (i.v6)
-			continue;
-
-		let z = { name: k, network: [ k ], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' };
-
-		if (i.v6name)
-			push(z.network, i.v6name);
-
-		if (k == 'lan') {
-			z.input = 'ACCEPT';
-			z.forward = 'ACCEPT';
-		}
-		else if (i.wanlike) {
-			z.masq = '1';
-			z.mtu_fix = '1';
-		}
-
-		push(zones, z);
-		op('firewall', 'add', 'zone', z);
-
-		if (!i.wanlike && k != 'lan' && dhcp_on[k]) {
-			op('firewall', 'add', 'rule', { name: `Allow-DHCP-${k}`, src: k, proto: 'udp', dest_port: '67-68', target: 'ACCEPT', family: 'ipv4' });
-			op('firewall', 'add', 'rule', { name: `Allow-DNS-${k}`, src: k, proto: [ 'tcp', 'udp' ], dest_port: '53', target: 'ACCEPT' });
-			conv(`Zone ${k}: DHCP and DNS to the router are allowed for its DHCP clients.`);
-		}
-	}
-
-	if (model.outbound_nat.mode == 'automatic' || model.outbound_nat.mode == 'hybrid')
-		conv('Automatic outbound NAT -> masquerading on uplink zones.');
-
-	if (model.outbound_nat.rules > 0)
-		skip(`${model.outbound_nat.rules} manual outbound NAT rule(s) (mode ${model.outbound_nat.mode}) are not converted.`);
-
-	// Pass-any rules approximate forwarding to the uplinks.
-	let pass_any = {};
-
-	for (let r in model.filter_rules) {
-		if (!r.enabled || r.floating || r.action != 'pass' || r.associated_nat)
-			continue;
-
-		if (!(r.protocol == 'any' || r.protocol == null) || !r.destination.any || r.destination.port)
-			continue;
-
-		if (!(r.source.any || r.source.network == r.interface))
-			continue;
-
-		pass_any[r.interface] = true;
-	}
-
-	for (let z in zones) {
-		if (ifs[z.name].wanlike)
-			continue;
-
-		if (z.name != 'lan' && !pass_any[z.name])
-			continue;
-
-		for (let u in uplinks)
-			op('firewall', 'add', 'forwarding', { src: z.name, dest: u });
-
-		if (length(uplinks)) {
-			if (z.name == 'lan')
-				conv(`Forwarding lan -> ${join(', ', uplinks)}.`);
-			else
-				approx(`Zone ${z.name}: a "pass any" rule became forwarding to ${join(', ', uplinks)}; access to the router itself stays blocked except DHCP/DNS.`);
-		}
-	}
-
-	let rules_total = length(model.filter_rules);
-	let rules_used = length(filter(model.filter_rules, (r) => r.associated_nat || (r.enabled && pass_any[r.interface] && r.action == 'pass')));
-
-	if (rules_total > rules_used)
-		skip(`${rules_total - rules_used} firewall filter rule(s) are not converted; review the OpenWrt zones after first boot.`);
-
-	// Port forwards ----------------------------------------------------------
-
-	for (let pf in model.port_forwards) {
-		let label = `Port forward "${pf.descr || 'unnamed'}" ${pf.interface} ${pf.protocol}/${pf.destination.port ?? 'any'} -> ${pf.target}:${pf.target_port ?? pf.destination.port ?? ''}`;
-
-		if (!pf.enabled) {
-			skip(`${label}: disabled in the source configuration.`);
-			continue;
-		}
-
-		if (!ifs[pf.interface] || ifs[pf.interface].v6) {
-			skip(`${label}: interface was not converted.`);
-			continue;
-		}
-
-		if (pf.family != 4) {
-			skip(`${label}: IPv6 port forwards are not converted.`);
-			continue;
-		}
-
-		let protos = { tcp: [ 'tcp' ], udp: [ 'udp' ], 'tcp/udp': [ 'tcp', 'udp' ] }[pf.protocol];
-
-		if (!protos) {
-			skip(`${label}: protocol ${pf.protocol} is not supported.`);
-			continue;
-		}
-
-		if (!port_ok(pf.destination.port) || (pf.target_port != null && !port_ok(pf.target_port))) {
-			skip(`${label}: port aliases or invalid ports are not supported.`);
-			continue;
-		}
-
-		if (!is_ipv4(pf.target)) {
-			skip(`${label}: target "${pf.target}" is not an IPv4 address (aliases are not converted).`);
-			continue;
-		}
-
-		let vals = {
-			name: san_name(pf.descr || `forward-${pf.destination.port}`),
-			src: pf.interface,
-			proto: protos,
-			src_dport: pf.destination.port,
-			dest_ip: pf.target,
-			dest_port: pf.target_port ?? pf.destination.port,
-			target: 'DNAT',
-			family: 'ipv4',
-		};
-
-		for (let k in order)
-			if (ifs[k].ipv4?.mode == 'static' && in_subnet(pf.target, ifs[k].ipv4.address, ifs[k].ipv4.prefix))
-				vals.dest = k;
-
-		let approximate = false;
-
-		if (!pf.source.any) {
-			if (pf.source.address && (is_ipv4(pf.source.address) || match(pf.source.address, /^[0-9.]+\/[0-9]{1,2}$/))) {
-				vals.src_ip = pf.source.address;
-			}
-			else {
-				skip(`${label}: source restriction "${pf.source.address ?? pf.source.network}" is not supported.`);
-				continue;
-			}
-		}
-
-		if (pf.destination.address && is_ipv4(pf.destination.address)) {
-			vals.src_dip = pf.destination.address;
-		}
-		else if (!(pf.destination.any || pf.destination.network == 'wanip' || pf.destination.network == `${pf.interface}ip`)) {
-			approximate = true;
-		}
-
-		if (pf.source.not || pf.destination.not)
-			approximate = true;
-
-		op('firewall', 'add', 'redirect', vals);
-
-		if (approximate)
-			approx(`${label}: destination/negation details simplified to the interface address.`);
-		else
-			conv(`${label}.`);
-	}
-
-	// Reported-only sections -------------------------------------------------
-
-	for (let u in model.unsupported_interfaces)
-		skip(`${uc(u.key)} "${u.descr}" (${u.device}): ${u.reason} is not converted.`);
-
-	for (let s in model.skipped)
-		skip(`${s.count} item(s) in ${s.section}: ${s.note}`);
-
-	for (let w in model.warnings)
-		skip(w);
-
-	approx('The root password is not imported; set it in LuCI or with passwd after first boot.');
+	for (let p in keys(required))
+		delete recommended[p];
 
 	return {
-		ops,
-		report: rep,
-		interfaces: map(filter(order, (k) => !ifs[k].v6), (k) => ({
+		features: sort(keys(ctx.needed)),
+		required: sort(keys(required)),
+		recommended: sort(keys(recommended)),
+		external: map(sort(keys(external)), (p) => ({ name: p, use: external[p], ...(cat.external?.[p] ?? {}) })),
+		report: ctx.packages_report,
+	};
+}
+
+// Entry point ----------------------------------------------------------------
+
+export function translate(model, mapping, opts) {
+	let ctx = make_ctx(model, mapping, opts ?? {});
+
+	ctx.gw_by_name = {};
+
+	for (let g in model.gateways)
+		ctx.gw_by_name[g.name] = g;
+
+	ctx.op('network', 'clear', [ 'interface', 'device', 'route', 'route6' ], [ 'loopback' ]);
+	ctx.op('dhcp', 'clear', [ 'dhcp', 'host', 'domain' ]);
+	ctx.op('firewall', 'clear', [ 'zone', 'forwarding', 'redirect', 'rule', 'nat', 'ipset' ]);
+
+	if (length(model.ddns))
+		ctx.op('ddns', 'clear', [ 'service' ]);
+
+	translate_interfaces(ctx);
+	translate_routes(ctx);
+	translate_dhcp(ctx);
+	translate_dns(ctx);
+	translate_system(ctx);
+
+	vpn.emit(ctx);
+
+	for (let g, members in model.ifgroups ?? {}) {
+		let zones = filter(map(members, (m) => ctx.zone_of[m]), (z) => z != null);
+
+		if (length(zones)) {
+			ctx.groups[lc(g)] ??= [];
+			push(ctx.groups[lc(g)], ...zones);
+		}
+	}
+
+	emit_network(ctx);
+	services.emit(ctx);
+	fw.emit(ctx);
+	services.emit_late(ctx);
+
+	for (let u in model.unsupported_interfaces)
+		ctx.skip(`${uc(u.key)} "${u.descr}" (${u.device}): ${u.reason} is not converted.`);
+
+	for (let k, dev in ctx.vpn_ifaces)
+		if (!ctx.zone_of[k])
+			ctx.skip(`${uc(k)} (${dev}): the VPN instance behind this interface was not converted.`);
+
+	for (let s in model.skipped)
+		ctx.skip(`${s.count} item(s) in ${s.section}: ${s.note}`);
+
+	for (let w in model.warnings)
+		ctx.skip(w);
+
+	ctx.approx('The root password is not imported; set it in LuCI or with passwd after first boot.');
+
+	if (length(ctx.passwordless))
+		ctx.approx(`Imported users have no password: ${join(', ', ctx.passwordless)}. Set one with passwd USER after first boot.`);
+
+	return {
+		ops: ctx.ops,
+		report: ctx.rep,
+		packages: resolve_packages(ctx),
+		interfaces: map(filter(ctx.order, (k) => !ctx.ifs[k].v6), (k) => ({
 			key: k,
-			descr: ifs[k].descr,
-			port: ifs[k].port,
-			proto: ifs[k].values.proto,
-			address: ifs[k].address,
-			uplink: ifs[k].wanlike,
+			descr: ctx.ifs[k].descr,
+			port: ctx.ifs[k].port,
+			proto: ctx.ifs[k].values.proto,
+			address: ctx.ifs[k].address,
+			uplink: ctx.ifs[k].wanlike,
 		})),
 	};
 };

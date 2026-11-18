@@ -7,73 +7,11 @@
 'use strict';
 
 import { at, all, kids, kid, txt, raw, flag } from './xml.uc';
+import { is_ipv4, is_ipv6, valid_prefix, nonempty, words, b64_or_plain } from './util.uc';
+import * as fw from './fw.uc';
+import * as vpn from './vpn.uc';
+import * as services from './services.uc';
 
-// IPv4 helpers ------------------------------------------------------------
-
-export function is_ipv4(s) {
-	return type(s) == 'string' && match(s, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) &&
-		length(filter(iptoarr(s) ?? [], (o) => o <= 255)) == 4;
-};
-
-export function is_ipv6(s) {
-	return type(s) == 'string' && index(s, ':') >= 0 && iptoarr(s) != null;
-};
-
-export function ip2int(s) {
-	let a = iptoarr(s);
-
-	return ((a[0] * 256 + a[1]) * 256 + a[2]) * 256 + a[3];
-};
-
-export function int2ip(n) {
-	return arrtoip([ (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255 ]);
-};
-
-export function prefix_mask(prefix) {
-	prefix = int(prefix);
-
-	return prefix <= 0 ? 0 : ((0xffffffff << (32 - prefix)) & 0xffffffff);
-};
-
-export function netmask(prefix) {
-	return int2ip(prefix_mask(prefix));
-};
-
-export function network_of(ip, prefix) {
-	return ip2int(ip) & prefix_mask(prefix);
-};
-
-export function in_subnet(ip, net_ip, prefix) {
-	return is_ipv4(ip) && is_ipv4(net_ip) &&
-		network_of(ip, prefix) == network_of(net_ip, prefix);
-};
-
-function valid_prefix(p, max) {
-	return p != null && match(p, /^[0-9]{1,3}$/) && int(p) >= 0 && int(p) <= max;
-}
-
-// Generic helpers ---------------------------------------------------------
-
-function nonempty(s) {
-	return (s != null && s != '') ? s : null;
-}
-
-function words(s) {
-	return filter(split(s ?? '', /[ ,;\t\r\n]+/), (w) => w != '');
-}
-
-function b64_or_plain(s) {
-	if (s == null || s == '')
-		return s;
-
-	let d = match(s, /^[A-Za-z0-9+\/]+={0,2}$/) ? b64dec(s) : null;
-
-	// Only accept a base64 decoding that yields printable text.
-	if (d != null && length(d) > 0 && match(d, /^[ -~]+$/))
-		return d;
-
-	return s;
-}
 
 function add_skip(model, section, count, note) {
 	if (count > 0)
@@ -94,7 +32,18 @@ export function detect(root) {
 
 // Interfaces -------------------------------------------------------------
 
-const SKIP_IF_PREFIX = /^(lo[0-9]|enc[0-9]|pflog|pfsync|ovpn[cs][0-9]|wg[0-9]|ipsec[0-9]|gif[0-9]|gre[0-9]|tun[0-9]|tap[0-9])/;
+const SKIP_IF_PREFIX = /^(lo[0-9]|enc[0-9]|pflog|pfsync|ipsec[0-9]|gif[0-9]|gre[0-9]|tun[0-9]|tap[0-9])/;
+
+// Virtual devices that a VPN translator owns instead of a physical port.
+function virtual_kind(dev) {
+	if (match(dev, /^(tun_wg[0-9]+|wg[0-9]+)$/))
+		return 'wireguard';
+
+	if (match(dev, /^ovpn[cs][0-9]+$/))
+		return 'openvpn';
+
+	return null;
+}
 
 function read_interfaces(root, model) {
 	let ifaces = at(root, 'interfaces');
@@ -154,6 +103,7 @@ function read_interfaces(root, model) {
 			descr: nonempty(txt(n, 'descr')) ?? uc(key),
 			enabled: flag(n, 'enable'),
 			device: dev,
+			kind: virtual_kind(dev) ?? 'network',
 			ipv4,
 			ipv6,
 			gateway: nonempty(txt(n, 'gateway')),
@@ -210,16 +160,32 @@ function read_devices(root, model) {
 
 	for (let l in all(root, 'laggs/lagg')) {
 		let name = txt(l, 'laggif');
+		let members = filter(words(txt(l, 'members')), (w) => match(w, DEV_RE));
 
-		if (name)
-			model.devices[name] = { type: 'unsupported', kind: 'lagg', members: words(txt(l, 'members')) };
+		if (!match(name ?? '', DEV_RE) || !length(members)) {
+			push(model.warnings, 'A LAGG entry without a valid name or members was skipped.');
+			continue;
+		}
+
+		model.devices[name] = {
+			type: 'lagg', members, proto: txt(l, 'proto') ?? 'failover',
+			descr: txt(l, 'descr') ?? '', hash: nonempty(txt(l, 'lagghash')),
+		};
 	}
 
 	for (let b in all(root, 'bridges/bridged')) {
 		let name = txt(b, 'bridgeif');
+		let members = filter(words(txt(b, 'members')), (w) => match(w, /^[a-z][a-z0-9_]{0,14}$/));
 
-		if (name)
-			model.devices[name] = { type: 'unsupported', kind: 'bridge', members: words(txt(b, 'members')) };
+		if (!match(name ?? '', DEV_RE) || !length(members)) {
+			push(model.warnings, 'A bridge entry without a valid name or members was skipped.');
+			continue;
+		}
+
+		model.devices[name] = {
+			type: 'bridge', members, descr: txt(b, 'descr') ?? '',
+			stp: txt(b, 'proto') == 'stp' || txt(b, 'proto') == 'rstp' ? (length(words(txt(b, 'stp'))) > 0) : false,
+		};
 	}
 }
 
@@ -422,102 +388,11 @@ function read_dns(root, model) {
 	}
 }
 
-// NAT and filter rules ----------------------------------------------------
-
-function endpoint(n) {
-	if (!n)
-		return { any: true };
-
-	let port = nonempty(txt(n, 'port'));
-	let not = flag(n, 'not');
-	let network = nonempty(txt(n, 'network'));
-	let address = nonempty(txt(n, 'address'));
-
-	if (at(n, 'any') || network == 'any')
-		return { any: true, port, not };
-
-	return { network, address, port, not };
-}
-
-function read_nat(root, model) {
-	for (let r in all(root, 'nat/rule')) {
-		let disabled = flag(r, 'disabled');
-
-		push(model.port_forwards, {
-			interface: txt(r, 'interface'),
-			family: txt(r, 'ipprotocol') == 'inet6' ? 6 : 4,
-			protocol: txt(r, 'protocol') ?? 'tcp',
-			source: endpoint(at(r, 'source')),
-			destination: endpoint(at(r, 'destination')),
-			target: txt(r, 'target'),
-			target_port: nonempty(txt(r, 'local-port')),
-			descr: txt(r, 'descr') ?? '',
-			enabled: !disabled && !flag(r, 'nordr'),
-		});
-	}
-
-	let outbound = at(root, 'nat/outbound');
-
-	model.outbound_nat = {
-		mode: txt(outbound, 'mode') ?? 'automatic',
-		rules: length(kids(outbound, 'rule')),
-	};
-
-	add_skip(model, 'nat/onetoone', length(all(root, 'nat/onetoone')), '1:1 NAT is not converted.');
-	add_skip(model, 'OPNsense/Firewall/Filter/snatrules', length(all(root, 'OPNsense/Firewall/Filter/snatrules/rule')), 'Source NAT rules are not converted.');
-}
-
-function read_filter(root, model) {
-	for (let r in all(root, 'filter/rule')) {
-		push(model.filter_rules, {
-			interface: txt(r, 'interface'),
-			action: txt(r, 'type') ?? 'pass',
-			family: txt(r, 'ipprotocol') ?? 'inet',
-			protocol: txt(r, 'protocol') ?? 'any',
-			source: endpoint(at(r, 'source')),
-			destination: endpoint(at(r, 'destination')),
-			descr: txt(r, 'descr') ?? '',
-			enabled: !flag(r, 'disabled'),
-			floating: flag(r, 'floating'),
-			associated_nat: nonempty(txt(r, 'associated-rule-id')) != null,
-		});
-	}
-
-	for (let r in all(root, 'OPNsense/Firewall/Filter/rules/rule')) {
-		let src = txt(r, 'source_net') ?? 'any';
-		let dst = txt(r, 'destination_net') ?? 'any';
-
-		for (let ifname in words(txt(r, 'interface')))
-			push(model.filter_rules, {
-				interface: ifname,
-				action: txt(r, 'action') ?? 'pass',
-				family: txt(r, 'ipprotocol') ?? 'inet',
-				protocol: txt(r, 'protocol') ?? 'any',
-				source: src == 'any' ? { any: true } : { network: src },
-				destination: dst == 'any' ? { any: true, port: nonempty(txt(r, 'destination_port')) }
-					: { network: dst, port: nonempty(txt(r, 'destination_port')) },
-				descr: txt(r, 'description') ?? '',
-				enabled: flag(r, 'enabled'),
-				floating: false,
-				associated_nat: false,
-			});
-	}
-}
-
 // Sections reported but not converted ------------------------------------
 
 function read_skipped(root, model) {
-	add_skip(model, 'aliases', length(all(root, 'aliases/alias')) + length(all(root, 'OPNsense/Firewall/Alias/aliases/alias')),
-		'Firewall aliases are not converted.');
-	add_skip(model, 'openvpn', length(all(root, 'openvpn/openvpn-server')) + length(all(root, 'openvpn/openvpn-client')) +
-		length(all(root, 'OPNsense/OpenVPN/Instances/Instance')), 'OpenVPN is not converted.');
 	add_skip(model, 'ipsec', length(all(root, 'ipsec/phase1')) + length(all(root, 'OPNsense/Swanctl/Connections/Connection')),
-		'IPsec is not converted.');
-	add_skip(model, 'wireguard', length(all(root, 'OPNsense/wireguard/server/servers/server')) +
-		length(all(root, 'installedpackages/wireguard/tunnels/item')), 'WireGuard is not converted.');
-	add_skip(model, 'users', length(filter(all(root, 'system/user'), (u) => txt(u, 'name') != 'root' && txt(u, 'name') != 'admin')),
-		'Additional user accounts are not converted.');
-	add_skip(model, 'packages', length(at(root, 'installedpackages')?.children ?? []), 'Installed package settings are not converted.');
+		'IPsec tunnels are not converted; strongSwan can be installed for manual configuration.');
 	add_skip(model, 'kea', length(all(root, 'OPNsense/Kea/dhcp4/subnets/subnet4')), 'Kea DHCP subnets are not converted yet.');
 	add_skip(model, 'virtualip', length(all(root, 'virtualip/vip')) + length(all(root, 'OPNsense/Interfaces/vip')),
 		'Virtual IP addresses are not converted.');
@@ -546,7 +421,17 @@ export function build(root) {
 		dns_domains: [],
 		port_forwards: [],
 		outbound_nat: {},
+		onetoone: [],
+		aliases: {},
 		filter_rules: [],
+		wireguard: { tunnels: [], peers: [] },
+		openvpn: [],
+		ddns: [],
+		upnp: null,
+		ssh_keys: [],
+		users: [],
+		packages: [],
+		features: {},
 		skipped: [],
 		warnings: [],
 	};
@@ -559,8 +444,9 @@ export function build(root) {
 	read_dhcp_legacy(root, model);
 	read_dhcp_dnsmasq(root, model);
 	read_dns(root, model);
-	read_nat(root, model);
-	read_filter(root, model);
+	fw.read(root, model);
+	vpn.read(root, model);
+	services.read(root, model);
 	read_skipped(root, model);
 
 	return model;
@@ -583,18 +469,21 @@ export function physical_ports(model) {
 		if (d.type == 'vlan' || d.type == 'pppoe')
 			return resolve(d.parent, depth + 1);
 
+		if (d.type == 'lagg')
+			return d.members;
+
 		return null;
 	}
 
 	for (let i in model.interfaces) {
-		if (!i.enabled)
+		if (!i.enabled || i.kind != 'network')
 			continue;
 
 		let p = resolve(i.device, 0);
 
-		if (p) {
-			ports[p] ??= [];
-			push(ports[p], i.key);
+		for (let port in (type(p) == 'array' ? p : (p ? [ p ] : []))) {
+			ports[port] ??= [];
+			push(ports[port], i.key);
 		}
 	}
 

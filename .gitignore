@@ -8,3 +8,4 @@
 /files-installer/CUSTOM_BUILD/*.img.gz.sha256
 /files-installer/CUSTOM_BUILD/sha256sums
 /LOCAL_CONTEXT.md
+/files-installer/usr/share/owrt-installer/foreign-packages/

@@ -240,7 +240,7 @@ run_apply_smoke() {
 	uci_show "$apply_dir/conf" firewall > "$apply_dir/firewall.out"
 	assert_contains "$apply_dir/firewall.out" ".src_dport='8080'"
 	assert_contains "$apply_dir/firewall.out" ".dest='lan'"
-	assert_contains "$apply_dir/firewall.out" ".name='Allow-DHCP-Renew'"
+	assert_contains "$apply_dir/firewall.out" ".name='Allow-DHCP-Renew-wan'"
 	assert_contains "$apply_dir/firewall.out" ".name='Allow-DHCP-opt5'"
 	[ "$(grep -c "=zone$" "$apply_dir/firewall.out")" = "6" ] || fail "Expected six firewall zones"
 
@@ -428,6 +428,235 @@ run_mode_switch_smoke() {
 	assert_contains "$switch_dir/calls" 'review:clean:wizard:0'
 }
 
+# Phase 2 ------------------------------------------------------------------
+
+# The mixed-b lab inventory: mixed-a plus a dual-port igb card (igb2/igb3).
+write_inventory_b() {
+	awk -F'|' '{ print $1 "|" $2 "|" $2 "|" $3 "|/sys/devices/" $6 "|" $5 "|1" }' \
+		"$FIXTURES/openwrt-25.12.5-mixed-b-sysfs-nics.txt" > "$1"
+}
+
+# The fixtures carry no certificates or private keys. Generate a throwaway CA
+# and server certificate and put them into the LabCA/LabServer entries.
+inject_certs() {
+	certs_dir="$1"
+	fixture="$2"
+	output="$3"
+	if [ ! -s "$certs_dir/ca.crt" ]; then
+		mkdir -p "$certs_dir"
+		openssl req -x509 -newkey rsa:2048 -nodes -keyout "$certs_dir/ca.key" -out "$certs_dir/ca.crt" \
+			-days 2 -subj /CN=fixture-ca >/dev/null 2>&1 || fail "openssl could not create a test CA"
+		openssl req -newkey rsa:2048 -nodes -keyout "$certs_dir/server.key" -out "$certs_dir/server.csr" \
+			-subj /CN=fixture-server >/dev/null 2>&1 || fail "openssl could not create a test key"
+		openssl x509 -req -in "$certs_dir/server.csr" -CA "$certs_dir/ca.crt" -CAkey "$certs_dir/ca.key" \
+			-CAcreateserial -out "$certs_dir/server.crt" -days 2 >/dev/null 2>&1 ||
+			fail "openssl could not sign a test certificate"
+	fi
+	awk -v ca_crt="$(base64 -w0 < "$certs_dir/ca.crt")" -v ca_key="$(base64 -w0 < "$certs_dir/ca.key")" \
+		-v srv_crt="$(base64 -w0 < "$certs_dir/server.crt")" -v srv_key="$(base64 -w0 < "$certs_dir/server.key")" '
+		/<(ca|cert)( [^>]*)?>/ { inblock = 1; block = "" }
+		inblock { block = block $0 "\n"
+			if ($0 ~ /<\/(ca|cert)>/) {
+				if (block ~ /LabCA/) { crt = ca_crt; key = ca_key }
+				else if (block ~ /LabServer/) { crt = srv_crt; key = srv_key }
+				else { crt = ""; key = "" }
+				if (crt != "") {
+					sub(/<crt>REDACTED<\/crt>/, "<crt>" crt "</crt>", block)
+					sub(/<prv>REDACTED<\/prv>/, "<prv>" key "</prv>", block)
+				}
+				printf "%s", block
+				inblock = 0
+			}
+			next
+		}
+		{ print }
+	' "$fixture" > "$output"
+}
+
+run_phase2_convert_smoke() {
+	p2_dir="$1/phase2"
+	mkdir -p "$p2_dir"
+	write_inventory_b "$p2_dir/inventory.txt"
+	write_zoneinfo "$p2_dir/zoneinfo.uc"
+
+	for product in pfsense-2.7.2 opnsense-26.7; do
+		inject_certs "$p2_dir/certs" "$FIXTURES/$product-mixed-b.xml" "$p2_dir/$product.xml"
+		out="$p2_dir/$product"
+		convert analyze --config "$p2_dir/$product.xml" --inventory "$p2_dir/inventory.txt" \
+			--out "$out" --zoneinfo "$p2_dir/zoneinfo.uc" || fail "Phase 2 conversion failed for $product"
+		assert_contains "$out/summary.txt" 'ports_unresolved=0'
+		assert_contains "$out/mapping.txt" 'igb2|opt6|eth4|52:54:00:0d:00:07|igb|inferred|'
+		assert_contains "$out/mapping.txt" 'igb3|opt6|eth5|52:54:00:0d:00:08|igb|inferred|'
+		assert_contains "$out/report.txt" 'LAGG lagg0 "TRUNK" (failover: igb2, igb3) -> bonding device bond0 (active-backup).'
+		assert_contains "$out/report.txt" 'Bridge bridge0 "LABBRIDGE" (opt3, opt4) -> br-opt7.'
+		assert_contains "$out/report.txt" 'OPT3 "BRPORT" (em1): member of the bridge on opt7.'
+		assert_contains "$out/report.txt" '-> interface opt8 with 1 peer(s).'
+		assert_contains "$out/report.txt" 'OpenVPN server "lab road warrior" -> server1'
+		assert_contains "$out/report.txt" 'Alias WEBSERVERS -> fw4 ipset (2 entries).'
+		assert_contains "$out/report.txt" 'Rule "IOT to web servers" on opt5 -> 1 fw4 rule(s).'
+		assert_contains "$out/report.txt" 'Rule "LAN to IOT blocked" on lan -> 2 fw4 rule(s).'
+		assert_contains "$out/report.txt" 'Outbound NAT "no NAT DMZ to lab route" on wan -> fw4 nat ACCEPT.'
+		assert_contains "$out/report.txt" '1:1 NAT "printer 1:1" 10.0.2.100 <-> 192.168.1.60: converted to DNAT and SNAT'
+		assert_contains "$out/report.txt" 'Hybrid outbound NAT -> masquerading on uplink zones.'
+		assert_contains "$out/report.txt" 'Dynamic DNS "lab ddns" (cloudflare): fw.lab.example -> ddns-scripts cloudflare.com-v4 on wan.'
+		assert_contains "$out/report.txt" 'UPnP/NAT-PMP -> miniupnpd on wan for lan.'
+		assert_contains "$out/report.txt" 'User netops (administrator, LuCI access) with 1 SSH key(s); no password is set.'
+		assert_contains "$out/report.txt" '(administrator): 1 SSH key(s) -> root.'
+		assert_contains "$out/report.txt" 'Imported users have no password: netops.'
+		assert_contains "$out/report.txt" 'Recommended OpenWrt packages (not installed'
+		for pkg in kmod-bonding kmod-wireguard wireguard-tools openvpn-openssl ddns-scripts-cloudflare curl \
+			miniupnpd-nftables; do
+			assert_contains "$out/packages.txt" "required|$pkg"
+		done
+		assert_contains "$out/packages.txt" 'recommended|haproxy'
+		assert_not_contains "$out/packages.txt" 'required|haproxy'
+		assert_contains "$out/plan.json" '"ipset": "WEBSERVERS dest"'
+		assert_contains "$out/plan.json" '"reflection": "0"'
+		# Password hashes and user passwords never reach the plan.
+		assert_not_contains "$out/plan.json" 'REDACTED'
+		assert_not_contains "$out/plan.json" '$2y$'
+		assert_not_contains "$out/plan.json" 'argon2'
+	done
+}
+
+run_phase2_apply_smoke() {
+	p2a_dir="$1/phase2-apply"
+	mkdir -p "$p2a_dir/root/etc/config" "$p2a_dir/save" "$p2a_dir/state"
+	cp "$FIXTURES/openwrt-defaults/network" "$FIXTURES/openwrt-defaults/dhcp" \
+		"$FIXTURES/openwrt-defaults/firewall" "$FIXTURES/openwrt-defaults/system" "$p2a_dir/root/etc/config/"
+	printf '%s\n' 'root:x:0:0:root:/root:/bin/ash' 'daemon:*:1:1:daemon:/var:/bin/false' > "$p2a_dir/root/etc/passwd"
+	printf '%s\n' 'root:::0:99999:7:::' 'daemon:*:0:0:99999:7:::' > "$p2a_dir/root/etc/shadow"
+	printf '%s\n' 'root:x:0:' 'users:x:100:' > "$p2a_dir/root/etc/group"
+	cp "$1/phase2/pfsense-2.7.2/plan.json" "$p2a_dir/state/"
+	# shellcheck disable=SC2046 # One MAC per field.
+	write_sysfs "$p2a_dir/sys" $(cut -d'|' -f2 "$FIXTURES/openwrt-25.12.5-mixed-b-sysfs-nics.txt")
+	"$UCODE" -S -- "$FOREIGN_DIR/apply.uc" "$p2a_dir/state/plan.json" --confdir "$p2a_dir/root/etc/config" \
+		--savedir "$p2a_dir/save" --sysfs "$p2a_dir/sys" --root "$p2a_dir/root" > "$p2a_dir/run.out" 2>&1 ||
+		fail "Phase 2 applier failed"
+	[ -f "$p2a_dir/state/applied" ] || fail "Phase 2 applier did not finish"
+	[ ! -e "$p2a_dir/state/warnings" ] || fail "Phase 2 applier warned: $(cat "$p2a_dir/state/warnings")"
+	assert_contains "$p2a_dir/run.out" 'created user netops (uid 2000) without a password'
+
+	uci_show "$p2a_dir/root/etc/config" network > "$p2a_dir/network.out"
+	assert_contains "$p2a_dir/network.out" "network.bond0.type='bonding'"
+	assert_contains "$p2a_dir/network.out" "network.bond0.ports='eth4' 'eth5'"
+	assert_contains "$p2a_dir/network.out" "network.bond0.policy='active-backup'"
+	assert_contains "$p2a_dir/network.out" "network.opt6.device='bond0'"
+	assert_contains "$p2a_dir/network.out" "network.br_opt7.ports='eth7' 'eth1'"
+	assert_contains "$p2a_dir/network.out" "network.opt7.device='br-opt7'"
+	assert_contains "$p2a_dir/network.out" "network.opt8.proto='wireguard'"
+	assert_contains "$p2a_dir/network.out" "network.opt8.listen_port='51820'"
+	assert_contains "$p2a_dir/network.out" ".allowed_ips='10.99.99.2/32'"
+	assert_contains "$p2a_dir/network.out" "network.ovpns1.device='ovpns1'"
+
+	uci_show "$p2a_dir/root/etc/config" firewall > "$p2a_dir/firewall.out"
+	assert_contains "$p2a_dir/firewall.out" ".name='WEBSERVERS'"
+	assert_contains "$p2a_dir/firewall.out" ".ipset='WEBSERVERS dest'"
+	assert_contains "$p2a_dir/firewall.out" ".name='Anti-lockout'"
+	assert_contains "$p2a_dir/firewall.out" ".name='Block-private-wan'"
+	assert_contains "$p2a_dir/firewall.out" ".snat_ip='10.0.2.100'"
+	assert_contains "$p2a_dir/firewall.out" ".target='MASQUERADE'"
+	assert_contains "$p2a_dir/firewall.out" ".src_ip='10.10.10.0/24'"
+	assert_not_contains "$p2a_dir/firewall.out" ".name='Allow-Ping'"
+	assert_not_contains "$p2a_dir/firewall.out" ".name='Allow-IPSec-ESP'"
+
+	uci_show "$p2a_dir/root/etc/config" openvpn > "$p2a_dir/openvpn.out"
+	assert_contains "$p2a_dir/openvpn.out" "openvpn.server1.server='10.98.0.0 255.255.255.0'"
+	assert_contains "$p2a_dir/openvpn.out" "openvpn.server1.push='route 192.168.1.0 255.255.255.0'"
+	assert_not_contains "$p2a_dir/openvpn.out" 'client_to_client'
+	[ "$(stat -c %a "$p2a_dir/root/etc/openvpn/server1/server.key")" = "600" ] ||
+		fail "The OpenVPN private key must be private"
+	assert_contains "$p2a_dir/root/etc/openvpn/server1/server.key" 'PRIVATE KEY-----'
+	assert_contains "$p2a_dir/root/etc/openvpn/server1/ca.crt" 'BEGIN CERTIFICATE'
+
+	uci_show "$p2a_dir/root/etc/config" ddns > "$p2a_dir/ddns.out"
+	assert_contains "$p2a_dir/ddns.out" "ddns.imported_0.domain='fw@lab.example'"
+	assert_contains "$p2a_dir/ddns.out" "ddns.imported_0.username='Bearer'"
+	assert_contains "$p2a_dir/ddns.out" "ddns.imported_0.password='lab-ddns-token'"
+	uci_show "$p2a_dir/root/etc/config" upnpd > "$p2a_dir/upnpd.out"
+	assert_contains "$p2a_dir/upnpd.out" ".external_iface='wan'"
+	assert_contains "$p2a_dir/upnpd.out" ".internal_iface='lan'"
+	# The source does not deny by default, so the package defaults stay.
+	assert_not_contains "$p2a_dir/upnpd.out" "=perm_rule"
+	uci_show "$p2a_dir/root/etc/config" rpcd > "$p2a_dir/rpcd.out"
+	assert_contains "$p2a_dir/rpcd.out" ".username='netops'"
+	assert_contains "$p2a_dir/rpcd.out" ".password='\$p\$netops'"
+
+	assert_contains "$p2a_dir/root/etc/passwd" 'netops:x:2000:100:lab network operator:/home/netops:/bin/ash'
+	assert_contains "$p2a_dir/root/etc/shadow" 'netops:*:'
+	assert_contains "$p2a_dir/root/etc/shadow" 'root:::0:99999:7:::'
+	assert_contains "$p2a_dir/root/home/netops/.ssh/authorized_keys" 'fixture@example'
+	assert_contains "$p2a_dir/root/etc/dropbear/authorized_keys" 'fixture@example'
+	[ "$(stat -c %a "$p2a_dir/root/etc/dropbear/authorized_keys")" = "600" ] ||
+		fail "authorized_keys must be private"
+}
+
+run_packages_smoke() {
+	pkg_dir="$1/packages"
+	mkdir -p "$pkg_dir/work/out" "$pkg_dir/root/etc/owrt-installer/foreign" "$pkg_dir/root/etc/apk/keys" \
+		"$pkg_dir/bundle/base" "$pkg_dir/bundle/kmods"
+	printf 'adb\n' > "$pkg_dir/bundle/base/packages.adb"
+	printf 'adb\n' > "$pkg_dir/bundle/kmods/packages.adb"
+	printf '%s\n' 'required|kmod-wireguard' 'required|wireguard-tools' 'required|bad;name' \
+		'required|not-bundled' 'recommended|haproxy' > "$pkg_dir/work/out/packages.txt"
+	printf 'Converted (1):\n' > "$pkg_dir/root/etc/owrt-installer/foreign/report.txt"
+	cat > "$pkg_dir/fake-apk" <<'EOF'
+#!/bin/sh
+printf 'IPKG_INSTROOT=%s ARGS=%s\n' "$IPKG_INSTROOT" "$*" >> "$FAKE_APK_LOG"
+for arg in "$@"; do
+	[ "$arg" != "not-bundled" ] || { echo "ERROR: unable to select packages: not-bundled" >&2; exit 1; }
+done
+exit 0
+EOF
+	chmod 0755 "$pkg_dir/fake-apk"
+	FAKE_APK_LOG="$pkg_dir/apk-calls" OWRT_FOREIGN_APK="$pkg_dir/fake-apk" \
+		OWRT_FOREIGN_BUNDLE_DIR="$pkg_dir/bundle" sh -eu -c '
+		. "$1"
+		log() { printf "%s\n" "$*"; }
+		FOREIGN_WORKDIR="$2/work"
+		foreign_import_install_packages "$2/root"
+	' sh "$FOREIGN_LIB" "$pkg_dir" > "$pkg_dir/run.out" 2>&1 || fail "Package installation smoke failed"
+	assert_contains "$pkg_dir/run.out" 'could not be installed offline: not-bundled'
+	assert_contains "$pkg_dir/apk-calls" "IPKG_INSTROOT=$pkg_dir/root"
+	assert_contains "$pkg_dir/apk-calls" "--repositories-file /dev/null --repository $pkg_dir/bundle/base/packages.adb --repository $pkg_dir/bundle/kmods/packages.adb --network=no --cache=no --preserve-env --force-no-chroot add"
+	assert_not_contains "$pkg_dir/apk-calls" 'bad;name'
+	assert_not_contains "$pkg_dir/apk-calls" 'haproxy'
+	state="$pkg_dir/root/etc/owrt-installer/foreign"
+	assert_contains "$state/packages-installed.txt" 'kmod-wireguard'
+	assert_contains "$state/packages-installed.txt" 'wireguard-tools'
+	assert_contains "$state/packages-pending.txt" 'not-bundled'
+	assert_contains "$state/report.txt" 'NOT installed: not-bundled'
+	assert_contains "$state/report.txt" 'apk update && apk add not-bundled'
+}
+
+# Every feature referenced by the package catalog must be defined, and every
+# bundled feature must be one that the converter can need.
+run_catalog_smoke() {
+	cat_dir="$1/catalog"
+	mkdir -p "$cat_dir"
+	cat > "$cat_dir/check.uc" <<EOF
+import { readfile } from 'fs';
+let c = json(readfile('$FOREIGN_DIR/catalog.json'));
+let bad = [];
+for (let f in c.bundle) if (!c.features[f]) push(bad, 'bundle:' + f);
+for (let section in [ 'core', 'pfsense', 'opnsense' ])
+	for (let name, e in c[section]) {
+		if (!(e.status in keys(c.statuses))) push(bad, section + ':' + name + ':status');
+		if (e.feature && !c.features[e.feature]) push(bad, section + ':' + name + ':' + e.feature);
+	}
+for (let f, e in c.features)
+	for (let p in e.external ?? []) if (!c.external[p]) push(bad, 'external:' + p);
+// FOREIGN_PACKAGE_MAP.md is generated from the catalog and must list every entry.
+let doc = readfile('$PROJECT_DIR/FOREIGN_PACKAGE_MAP.md') ?? '';
+for (let section in [ 'pfsense', 'opnsense', 'external' ])
+	for (let name in keys(c[section]))
+		if (index(doc, '\`' + name + '\`') < 0) push(bad, 'doc:' + name);
+print(length(bad) ? 'BAD ' + join(' ', bad) : 'catalog ok', '\n');
+EOF
+	"$UCODE" -S -- "$cat_dir/check.uc" > "$cat_dir/run.out" 2>&1 || fail "Catalog check failed"
+	assert_contains "$cat_dir/run.out" 'catalog ok'
+}
+
 [ -r "$INSTALLER" ] || fail "Installer not found: $INSTALLER"
 "$PROJECT_DIR/scripts/bootstrap-ucode-host.sh" || fail "Could not prepare the host ucode interpreter"
 [ -x "$UCODE" ] || fail "Host ucode is missing: $UCODE"
@@ -439,6 +668,10 @@ run_parser_smoke "$suite_work_dir"
 run_detect_smoke "$suite_work_dir"
 run_convert_smoke "$suite_work_dir"
 run_apply_smoke "$suite_work_dir"
+run_catalog_smoke "$suite_work_dir"
+run_phase2_convert_smoke "$suite_work_dir"
+run_phase2_apply_smoke "$suite_work_dir"
+run_packages_smoke "$suite_work_dir"
 run_cli_smoke "$suite_work_dir"
 run_installer_smoke "$suite_work_dir"
 run_mode_switch_smoke "$suite_work_dir"

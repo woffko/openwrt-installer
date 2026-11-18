@@ -13,6 +13,8 @@ FOREIGN_SYSFS_NET="${OWRT_FOREIGN_SYSFS_NET:-/sys/class/net}"
 FOREIGN_MAX_BYTES="${OWRT_FOREIGN_MAX_BYTES:-33554432}"
 FOREIGN_RAM_RESERVE_BYTES="${OWRT_FOREIGN_RAM_RESERVE_BYTES:-67108864}"
 FOREIGN_IDENTIFY_SECONDS="${OWRT_FOREIGN_IDENTIFY_SECONDS:-30}"
+FOREIGN_BUNDLE_DIR="${OWRT_FOREIGN_BUNDLE_DIR:-/usr/share/owrt-installer/foreign-packages}"
+FOREIGN_APK="${OWRT_FOREIGN_APK:-apk}"
 
 foreign_import_reset_state() {
 	FOREIGN_PRODUCT=""
@@ -30,6 +32,8 @@ foreign_import_reset_state() {
 	FOREIGN_SKIPPED=0
 	FOREIGN_MAP_ERRORS=0
 	FOREIGN_FIRST_ERROR=""
+	FOREIGN_PACKAGES_REQUIRED=0
+	FOREIGN_PACKAGES_RECOMMENDED=0
 }
 
 foreign_import_clear_workspace() {
@@ -136,6 +140,8 @@ foreign_import_read_summary() {
 			skipped) FOREIGN_SKIPPED="$foreign_value" ;;
 			errors) FOREIGN_MAP_ERRORS="$foreign_value" ;;
 			first_error) FOREIGN_FIRST_ERROR="$foreign_value" ;;
+			packages_required) FOREIGN_PACKAGES_REQUIRED="$foreign_value" ;;
+			packages_recommended) FOREIGN_PACKAGES_RECOMMENDED="$foreign_value" ;;
 		esac
 	done < "$FOREIGN_WORKDIR/out/summary.txt"
 }
@@ -497,6 +503,96 @@ foreign_import_summary_lines() {
 	done < "$FOREIGN_WORKDIR/out/interfaces.txt"
 	printf 'Conversion: %s converted, %s approximated, %s skipped; applied on first boot\n' \
 		"$FOREIGN_CONVERTED" "$FOREIGN_APPROXIMATED" "$FOREIGN_SKIPPED"
+	if [ "${FOREIGN_PACKAGES_REQUIRED:-0}" -gt 0 ]; then
+		printf 'Packages for the import: %s\n' \
+			"$(awk -F'|' '$1 == "required" { printf "%s ", $2 }' "$FOREIGN_WORKDIR/out/packages.txt")"
+	fi
+	if [ "${FOREIGN_PACKAGES_RECOMMENDED:-0}" -gt 0 ]; then
+		printf 'Recommended packages (not installed): %s, listed in the report\n' "$FOREIGN_PACKAGES_RECOMMENDED"
+	fi
+}
+
+# Install the OpenWrt packages that the converted configuration needs from
+# the offline bundle. apk verifies the bundled feed indexes with the OpenWrt
+# release key of the installed system. A failure never stops the
+# installation: missing packages are recorded and reported, and the imported
+# settings take effect once they are installed.
+foreign_import_install_packages() {
+	foreign_root="$1"
+	foreign_state="$foreign_root/etc/owrt-installer/foreign"
+	foreign_wanted=""
+	foreign_installed=""
+	foreign_pending=""
+
+	[ -s "$FOREIGN_WORKDIR/out/packages.txt" ] || return 0
+	while IFS='|' read -r foreign_kind foreign_pkg; do
+		[ "$foreign_kind" = "required" ] || continue
+		case "$foreign_pkg" in
+			""|*[!A-Za-z0-9._+-]*|-*) continue ;;
+		esac
+		foreign_wanted="$foreign_wanted $foreign_pkg"
+	done < "$FOREIGN_WORKDIR/out/packages.txt"
+	[ -n "$foreign_wanted" ] || return 0
+
+	set --
+	for foreign_adb in "$FOREIGN_BUNDLE_DIR"/*/packages.adb; do
+		[ -s "$foreign_adb" ] || continue
+		set -- "$@" --repository "$foreign_adb"
+	done
+
+	# foreign_apk_add PACKAGES REPOSITORY-ARGS...: package names were
+	# validated above and are split on purpose.
+	foreign_apk_add() {
+		foreign_add_pkgs="$1"
+		shift
+		# shellcheck disable=SC2086
+		IPKG_INSTROOT="$foreign_root" "$FOREIGN_APK" --root "$foreign_root" \
+			--keys-dir "$foreign_root/etc/apk/keys" --no-logfile --repositories-file /dev/null \
+			"$@" --network=no --cache=no --preserve-env --force-no-chroot add $foreign_add_pkgs
+	}
+
+	if [ "$#" -eq 0 ]; then
+		foreign_pending="$foreign_wanted"
+		log "The offline package bundle is missing; imported features need packages:$foreign_pending"
+	elif foreign_apk_add "$foreign_wanted" "$@" >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+		foreign_installed="$foreign_wanted"
+	else
+		# One unavailable package fails the whole transaction; retry singly.
+		for foreign_pkg in $foreign_wanted; do
+			if foreign_apk_add "$foreign_pkg" "$@" >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+				foreign_installed="$foreign_installed $foreign_pkg"
+			else
+				foreign_pending="$foreign_pending $foreign_pkg"
+			fi
+		done
+	fi
+
+	: > "$foreign_state/packages-installed.txt"
+	: > "$foreign_state/packages-pending.txt"
+	for foreign_pkg in $foreign_installed; do
+		printf '%s\n' "$foreign_pkg" >> "$foreign_state/packages-installed.txt"
+	done
+	for foreign_pkg in $foreign_pending; do
+		printf '%s\n' "$foreign_pkg" >> "$foreign_state/packages-pending.txt"
+	done
+	cp "$FOREIGN_WORKDIR/apk.log" "$foreign_state/packages.log" 2>/dev/null || :
+	chmod 0600 "$foreign_state"/packages-*.txt "$foreign_state/packages.log" 2>/dev/null || :
+
+	{
+		printf '\nPackage installation from the offline bundle:\n'
+		printf '  installed:%s\n' "${foreign_installed:- (none)}"
+		if [ -n "$foreign_pending" ]; then
+			printf '  NOT installed:%s\n' "$foreign_pending"
+			printf '  Install them after first boot with: apk update && apk add%s\n' "$foreign_pending"
+		fi
+	} >> "$foreign_state/report.txt"
+
+	if [ -n "$foreign_pending" ]; then
+		log "Imported features need packages that could not be installed offline:$foreign_pending"
+	else
+		log "Installed packages for the imported configuration:$foreign_installed"
+	fi
+	return 0
 }
 
 foreign_import_apply_to_target() {
@@ -510,7 +606,7 @@ foreign_import_apply_to_target() {
 	rm -rf "$foreign_target_dir"
 	mkdir -p "$foreign_target_dir" || die "Could not create the imported configuration directory"
 	chmod 0700 "$foreign_target_dir" || die "Could not secure the imported configuration directory"
-	for foreign_file in plan.json report.txt mapping.txt interfaces.txt; do
+	for foreign_file in plan.json report.txt mapping.txt interfaces.txt packages.txt; do
 		cp "$FOREIGN_WORKDIR/out/$foreign_file" "$foreign_target_dir/$foreign_file" ||
 			die "Could not install $foreign_file for the imported configuration"
 		chmod 0600 "$foreign_target_dir/$foreign_file"
@@ -530,6 +626,7 @@ foreign_import_apply_to_target() {
 		die "Could not install the first-boot import hook"
 	chmod 0755 "$foreign_root/etc/uci-defaults/97-owrt-foreign-import" ||
 		die "Could not mark the first-boot import hook executable"
+	foreign_import_install_packages "$foreign_root"
 	log "Installed $(foreign_import_product_label) configuration plan for first boot"
 }
 

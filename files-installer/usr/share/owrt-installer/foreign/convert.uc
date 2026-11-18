@@ -4,9 +4,10 @@
 //       prints "product|config_version|hostname"; exit 3 if unsupported
 //   ucode -S convert.uc analyze --config FILE --inventory FILE --out DIR
 //       [--map PORT=MAC|IFNAME|none]... [--zoneinfo FILE] [--sha256 HEX]
-//       [--source LABEL]
-//       writes plan.json, mapping.txt, interfaces.txt, summary.txt,
-//       report.txt into DIR (all data files; nothing is executed)
+//       [--source LABEL] [--catalog FILE]
+//       writes plan.json, mapping.txt, interfaces.txt, packages.txt,
+//       summary.txt, report.txt into DIR (all data files; nothing is
+//       executed)
 //
 // Exit status: 0 success, 2 invalid input, 3 unsupported input.
 
@@ -93,7 +94,7 @@ function parse_args(args) {
 
 			o.maps[m[1]] = m[2];
 		}
-		else if (a in [ '--config', '--inventory', '--out', '--zoneinfo', '--sha256', '--source' ]) {
+		else if (a in [ '--config', '--inventory', '--out', '--zoneinfo', '--sha256', '--source', '--catalog' ]) {
 			o[substr(a, 2)] = args[++i];
 		}
 		else {
@@ -102,6 +103,17 @@ function parse_args(args) {
 	}
 
 	return o;
+}
+
+function load_catalog(path) {
+	path ??= replace(sourcepath(0) ?? '', /[^\/]*$/, '') + 'catalog.json';
+
+	let c = json(readfile(path) ?? 'null');
+
+	if (c?.format != 'owrt-foreign-catalog')
+		fail(2, `Package catalog is missing or invalid: ${path}`);
+
+	return c;
 }
 
 function cmd_detect(path) {
@@ -133,7 +145,8 @@ function cmd_analyze(args) {
 
 	let ports = physical_ports(model);
 	let mapping = map_ports(ports, nics, o.maps);
-	let result = translate(model, mapping, { zoneinfo: load_zoneinfo(o.zoneinfo) });
+	let catalog = load_catalog(o.catalog);
+	let result = translate(model, mapping, { zoneinfo: load_zoneinfo(o.zoneinfo), catalog });
 
 	mkdir(o.out);
 
@@ -149,6 +162,11 @@ function cmd_analyze(args) {
 		},
 		ports: {},
 		ops: result.ops,
+		packages: {
+			features: result.packages.features,
+			required: result.packages.required,
+			external: filter(result.packages.external, (e) => e.use == 'required'),
+		},
 		rescue: { ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
 	};
 
@@ -189,6 +207,16 @@ function cmd_analyze(args) {
 
 	writefile(`${o.out}/plan.json`, sprintf('%.J\n', plan));
 
+	let pk = result.packages;
+	let pkg_lines = [
+		...map(pk.required, (p) => `required|${p}`),
+		...map(filter(pk.external, (e) => e.use == 'required'), (e) => `external|${e.name}`),
+		...map(pk.recommended, (p) => `recommended|${p}`),
+		...map(filter(pk.external, (e) => e.use != 'required'), (e) => `external-recommended|${e.name}`),
+	];
+
+	writefile(`${o.out}/packages.txt`, length(pkg_lines) ? join('\n', pkg_lines) + '\n' : '');
+
 	let rep = result.report;
 	let summary = {
 		product: model.product,
@@ -204,6 +232,8 @@ function cmd_analyze(args) {
 		skipped: length(rep.skipped),
 		errors: length(mapping.errors),
 		first_error: mapping.errors[0] ?? '',
+		packages_required: length(pk.required),
+		packages_recommended: length(pk.recommended),
 	};
 
 	writefile(`${o.out}/summary.txt`, join('', map(keys(summary), (k) => `${k}=${clean(summary[k])}\n`)));
@@ -234,6 +264,33 @@ function cmd_analyze(args) {
 
 		for (let msg in rep[section])
 			push(text, `  - ${msg}`);
+	}
+
+	const STATUS = {
+		converted: 'settings converted', unused: 'not converted (see above)', package: 'OpenWrt package recommended',
+		builtin: 'built into OpenWrt', none: 'no OpenWrt equivalent', alpha: 'external package (alpha)',
+	};
+
+	if (length(pk.report)) {
+		push(text, '', `Source packages and features (${length(pk.report)}):`);
+
+		for (let e in pk.report)
+			push(text, `  - ${e.name}: ${STATUS[e.status] ?? e.status}${e.feature ? ' [' + e.feature + ']' : ''}${e.note ? '; ' + e.note : ''}`);
+	}
+
+	push(text, '', 'OpenWrt packages installed for the import:', length(pk.required) ? `  ${join(' ', pk.required)}` : '  (none)');
+
+	for (let e in filter(pk.external, (e) => e.use == 'required'))
+		push(text, `  external: ${e.name} (${e.repo ?? 'unknown repository'} ${e.tag ?? ''})`);
+
+	if (length(pk.recommended) || length(filter(pk.external, (e) => e.use != 'required'))) {
+		push(text, '', 'Recommended OpenWrt packages (not installed; settings need manual work):');
+
+		if (length(pk.recommended))
+			push(text, `  ${join(' ', pk.recommended)}`);
+
+		for (let e in filter(pk.external, (e) => e.use != 'required'))
+			push(text, `  external: ${e.name} from https://github.com/${e.repo ?? '?'}${e.tag ? ' ' + e.tag : ''} (${e.status ?? 'unknown'})`);
 	}
 
 	writefile(`${o.out}/report.txt`, join('\n', text) + '\n');

@@ -1,0 +1,245 @@
+# pfSense and OPNsense Package Map
+
+This table is the human-readable view of
+`files-installer/usr/share/owrt-installer/foreign/catalog.json`, which the
+converter uses to decide which OpenWrt packages an imported configuration
+needs. It covers every package in the pfSense CE 2.7.2 package repository and
+every plugin in the OPNsense 26.7 plugin repository, as listed in the lab on
+2026-11-18. All OpenWrt package names were checked against the OpenWrt
+25.12.6 x86_64 package indexes.
+
+Status values:
+
+- **settings converted**: the converter translates the settings, and the
+  installer installs the OpenWrt packages offline when the imported
+  configuration uses them.
+- **package recommended**: an OpenWrt equivalent exists, but its settings are
+  not converted. The packages are listed in the import report and are not
+  installed automatically.
+- **built in**: OpenWrt provides the function in the base system.
+- **no equivalent**: nothing comparable is packaged for OpenWrt; the item is
+  only reported.
+
+Only the packages needed by converted settings are installed. The installer
+image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`.
+The bundle consists of the official signed feed indexes and package files of
+the embedded OpenWrt release (`scripts/build-foreign-bundle.sh`), so apk
+verifies them with the OpenWrt release key of the installed system.
+
+## External packages from woffko repositories
+
+These packages are not in the official feeds. They are listed in the report
+as recommendations with their source; the installer never installs them
+automatically.
+
+| Package | Repository | Release | Asset | Maturity |
+| --- | --- | --- | --- | --- |
+| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.7.0 | `luci-app-kea-0.7.0-r1.apk` | alpha |
+| `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc |
+| `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc |
+| `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release |
+| `luci-app-mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `luci-app-mqtt-metrics_0.1.0-r8_all.apk` | release |
+| `luci-app-haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | source only | - | source-only |
+
+## Core features
+
+Features that both products configure without an add-on package.
+
+| Feature | Status | OpenWrt packages | Notes |
+| --- | --- | --- | --- |
+| OpenVPN servers and clients | settings converted | `openvpn-openssl`, `luci-app-openvpn` |  |
+| WireGuard | settings converted | `wireguard-tools`, `kmod-wireguard`, `luci-proto-wireguard` |  |
+| IPsec | package recommended | `strongswan-default`, `luci-app-strongswan-swanctl` | Tunnels are not converted; install strongSwan for manual configuration. |
+| Dynamic DNS | settings converted | `ddns-scripts`, `ddns-scripts-services`, `luci-app-ddns` |  |
+| UPnP and NAT-PMP | settings converted | `miniupnpd-nftables`, `luci-app-upnp` |  |
+| SNMP daemon | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| LAGG interfaces | settings converted | `kmod-bonding` |  |
+| Traffic shaper and limiters | package recommended | `sqm-scripts`, `luci-app-sqm`, `kmod-sched-cake`, `cake-autorate-rs` (external), `luci-app-cake-autorate-rs` (external) | Queues and limiters are not converted; configure SQM (CAKE) and optionally cake-autorate-rs. |
+| Gateway groups | package recommended | `mwan3`, `luci-app-mwan3` | Failover and load balancing are not converted; configure mwan3. |
+| CARP / high availability | package recommended | `keepalived`, `luci-app-keepalived` |  |
+| Kea DHCP | package recommended | `kea-dhcp4`, `kea-dhcp6`, `kea-ctrl`, `kea-uci`, `luci-app-kea` (external) | Kea subnets are not converted (legacy ISC and dnsmasq pools are); Kea and luci-app-kea are available for manual migration. |
+| Captive portal | no equivalent |  | Consider opennds or nodogsplash; settings are not converted. |
+| Wake-on-LAN entries | package recommended | `etherwake`, `luci-app-wol` |  |
+
+## pfSense CE 2.7.2 packages
+
+| Package | Status | OpenWrt packages | Notes |
+| --- | --- | --- | --- |
+| `acme` | package recommended | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Re-issue certificates; account keys are not migrated. |
+| `apcupsd` | package recommended | `apcupsd` |  |
+| `arping` | package recommended | `iputils-arping` |  |
+| `arpwatch` | package recommended | `addrwatch` |  |
+| `Avahi` | package recommended | `avahi-nodbus-daemon` |  |
+| `Backup` | built in |  | Use sysupgrade -b or the LuCI backup page. |
+| `bandwidthd` | package recommended | `nlbwmon`, `luci-app-nlbwmon` |  |
+| `bind` | package recommended | `bind-server` |  |
+| `cellular` | package recommended | `modemmanager`, `luci-proto-modemmanager` |  |
+| `Cron` | built in |  | BusyBox crond (/etc/crontabs/root); FreeBSD commands are not converted. |
+| `darkstat` | package recommended | `darkstat` |  |
+| `Filer` | no equivalent |  |  |
+| `freeradius3` | package recommended | `freeradius3` |  |
+| `frr` | package recommended | `frr`, `frr-zebra`, `frr-bgpd`, `frr-ospfd` |  |
+| `FTP_Client_Proxy` | built in |  | The fw4 conntrack helpers handle FTP. |
+| `haproxy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
+| `haproxy-devel` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
+| `iperf` | package recommended | `iperf3` |  |
+| `LADVD` | package recommended | `lldpd`, `luci-app-lldpd` |  |
+| `LCDproc` | package recommended | `lcdproc-server` |  |
+| `Lightsquid` | no equivalent |  |  |
+| `lldpd` | package recommended | `lldpd`, `luci-app-lldpd` |  |
+| `mailreport` | no equivalent |  |  |
+| `mtr-nox11` | package recommended | `mtr-nojson` |  |
+| `net-snmp` | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| `Netgate_Firmware_Upgrade` | no equivalent |  |  |
+| `nmap` | package recommended | `nmap` |  |
+| `node_exporter` | package recommended | `prometheus-node-exporter-lua` |  |
+| `Notes` | no equivalent |  |  |
+| `nrpe` | no equivalent |  |  |
+| `ntopng` | package recommended | `nlbwmon`, `luci-app-nlbwmon` | ntopng is not packaged; nlbwmon provides per-host accounting. |
+| `nut` | package recommended | `nut-server`, `luci-app-nut` |  |
+| `Open-VM-Tools` | package recommended | `open-vm-tools` |  |
+| `openvpn-client-export` | no equivalent |  | Export client profiles before migrating. |
+| `pfBlockerNG` | package recommended | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Lists are not converted; configure banIP and adblock. |
+| `pfBlockerNG-devel` | package recommended | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Lists are not converted; configure banIP and adblock. |
+| `pimd` | package recommended | `pimbd` |  |
+| `RRD_Summary` | package recommended | `luci-app-statistics` |  |
+| `Service_Watchdog` | built in |  | procd restarts services; see also watchcat. |
+| `Shellcmd` | built in |  | Use /etc/rc.local; FreeBSD commands are not converted. |
+| `siproxd` | package recommended | `siproxd` |  |
+| `snmptt` | no equivalent |  |  |
+| `snort` | package recommended | `snort3` | Rules and policies are not converted. |
+| `softflowd` | package recommended | `softflowd` |  |
+| `squid` | package recommended | `squid`, `luci-app-squid` |  |
+| `squidGuard` | no equivalent |  |  |
+| `Status_Traffic_Totals` | package recommended | `vnstat2`, `luci-app-vnstat2` |  |
+| `stunnel` | package recommended | `stunnel` |  |
+| `sudo` | package recommended | `sudo` |  |
+| `suricata` | package recommended | `snort3` | Suricata is not packaged; Snort 3 is the recommended replacement. |
+| `syslog-ng` | package recommended | `syslog-ng` |  |
+| `System_Patches` | no equivalent |  |  |
+| `Tailscale` | package recommended | `tailscale`, `luci-app-tailscale-community` | Log in again; node keys are not migrated. |
+| `Telegraf` | package recommended | `telegraf`, `mqtt-metrics` (external), `luci-app-mqtt-metrics` (external) |  |
+| `tftpd` | package recommended | `atftpd` |  |
+| `tinc` | package recommended | `tinc` |  |
+| `udpbroadcastrelay` | no equivalent |  |  |
+| `WireGuard` | settings converted | `wireguard-tools`, `kmod-wireguard`, `luci-proto-wireguard` |  |
+| `zabbix-agent4` | package recommended | `zabbix-agentd` |  |
+| `zabbix-agent5` | package recommended | `zabbix-agentd` |  |
+| `zabbix-agent6` | package recommended | `zabbix-agentd` |  |
+| `zabbix-agent64` | package recommended | `zabbix-agentd` |  |
+| `zabbix-proxy4` | package recommended | `zabbix-proxy` |  |
+| `zabbix-proxy5` | package recommended | `zabbix-proxy` |  |
+| `zabbix-proxy6` | package recommended | `zabbix-proxy` |  |
+| `zabbix-proxy64` | package recommended | `zabbix-proxy` |  |
+| `zeek` | no equivalent |  |  |
+
+## OPNsense 26.7 plugins
+
+| Package | Status | OpenWrt packages | Notes |
+| --- | --- | --- | --- |
+| `os-acme-client` | package recommended | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Re-issue certificates; account keys are not migrated. |
+| `os-apcupsd` | package recommended | `apcupsd` |  |
+| `os-beats` | no equivalent |  |  |
+| `os-bind` | package recommended | `bind-server` |  |
+| `os-c-icap` | no equivalent |  |  |
+| `os-cache` | no equivalent |  |  |
+| `os-caddy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) | Caddy is not packaged; HAProxy is the recommended reverse proxy. |
+| `os-chrony` | package recommended | `chrony` |  |
+| `os-clamav` | package recommended | `clamav` |  |
+| `os-cloudflared` | package recommended | `cloudflared` |  |
+| `os-collectd` | package recommended | `collectd`, `luci-app-statistics` |  |
+| `os-cpu-microcode-amd` | package recommended | `amd64-microcode`, `intel-microcode` |  |
+| `os-cpu-microcode-intel` | package recommended | `amd64-microcode`, `intel-microcode` |  |
+| `os-crowdsec` | package recommended | `crowdsec`, `crowdsec-firewall-bouncer`, `luci-app-crowdsec-firewall-bouncer` |  |
+| `os-ddclient` | settings converted | `ddns-scripts`, `ddns-scripts-services`, `luci-app-ddns` |  |
+| `os-debug` | no equivalent |  |  |
+| `os-dec-hw` | no equivalent |  |  |
+| `os-dmidecode` | package recommended | `dmidecode` |  |
+| `os-dnscrypt-proxy` | package recommended | `dnscrypt-proxy2` |  |
+| `os-etpro-telemetry` | no equivalent |  |  |
+| `os-firewall-legacy` | built in |  | Firewall rules are converted to fw4. |
+| `os-freeradius` | package recommended | `freeradius3` |  |
+| `os-frr` | package recommended | `frr`, `frr-zebra`, `frr-bgpd`, `frr-ospfd` |  |
+| `os-ftp-proxy` | built in |  | The fw4 conntrack helpers handle FTP. |
+| `os-gdrive-backup` | no equivalent |  |  |
+| `os-git-backup` | no equivalent |  |  |
+| `os-google-cloud-sdk` | no equivalent |  |  |
+| `os-grid_example` | no equivalent |  |  |
+| `os-haproxy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
+| `os-helloworld` | no equivalent |  |  |
+| `os-hw-probe` | no equivalent |  |  |
+| `os-igmp-proxy` | package recommended | `igmpproxy` |  |
+| `os-intrusion-detection-content-at-antiphishing` | no equivalent |  | Suricata rule sets are not converted. |
+| `os-intrusion-detection-content-et-open` | no equivalent |  | Suricata rule sets are not converted. |
+| `os-intrusion-detection-content-et-pro` | no equivalent |  | Suricata rule sets are not converted. |
+| `os-intrusion-detection-content-ptopen` | no equivalent |  | Suricata rule sets are not converted. |
+| `os-intrusion-detection-content-snort-vrt` | no equivalent |  | Suricata rule sets are not converted. |
+| `os-iperf` | package recommended | `iperf3` |  |
+| `os-isc-dhcp` | built in |  | DHCP pools and leases are converted to dnsmasq. |
+| `os-lcdproc-sdeclcd` | package recommended | `lcdproc-server` |  |
+| `os-lldpd` | package recommended | `lldpd`, `luci-app-lldpd` |  |
+| `os-maltrail` | no equivalent |  |  |
+| `os-mdns-repeater` | package recommended | `avahi-nodbus-daemon` |  |
+| `os-munin-node` | no equivalent |  |  |
+| `os-ndp-proxy-go` | package recommended | `ndppd` |  |
+| `os-net-snmp` | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| `os-netbird` | package recommended | `netbird` |  |
+| `os-netdata` | package recommended | `netdata` |  |
+| `os-netflector` | no equivalent |  |  |
+| `os-nextcloud-backup` | no equivalent |  |  |
+| `os-nginx` | package recommended | `nginx-full` |  |
+| `os-node_exporter` | package recommended | `prometheus-node-exporter-lua` |  |
+| `os-nrpe` | no equivalent |  |  |
+| `os-ntopng` | package recommended | `nlbwmon`, `luci-app-nlbwmon` | ntopng is not packaged; nlbwmon provides per-host accounting. |
+| `os-nut` | package recommended | `nut-server`, `luci-app-nut` |  |
+| `os-openconnect` | package recommended | `openconnect`, `luci-proto-openconnect` |  |
+| `os-openvpn-legacy` | settings converted | `openvpn-openssl`, `luci-app-openvpn` |  |
+| `os-OPNProxy` | no equivalent |  |  |
+| `os-postfix` | package recommended | `postfix` |  |
+| `os-puppet-agent` | no equivalent |  |  |
+| `os-q-feeds-connector` | no equivalent |  |  |
+| `os-qemu-guest-agent` | package recommended | `qemu-ga` |  |
+| `os-radsecproxy` | package recommended | `radsecproxy` |  |
+| `os-realtek-re` | built in |  | The Linux r8169 driver supports these adapters. |
+| `os-redis` | package recommended | `redis-server` |  |
+| `os-relayd` | no equivalent |  |  |
+| `os-rfc2136` | package recommended | `ddns-scripts`, `ddns-scripts-nsupdate`, `luci-app-ddns` |  |
+| `os-rspamd` | no equivalent |  |  |
+| `os-sftp-backup` | no equivalent |  |  |
+| `os-shadowsocks` | no equivalent |  |  |
+| `os-siproxd` | package recommended | `siproxd` |  |
+| `os-smart` | package recommended | `smartmontools` |  |
+| `os-squid` | package recommended | `squid`, `luci-app-squid` |  |
+| `os-sslh` | package recommended | `sslh` |  |
+| `os-strongswan-legacy` | package recommended | `strongswan-default`, `luci-app-strongswan-swanctl` |  |
+| `os-stunnel` | package recommended | `stunnel` |  |
+| `os-sunnyvalley` | no equivalent |  |  |
+| `os-tailscale` | package recommended | `tailscale`, `luci-app-tailscale-community` | Log in again; node keys are not migrated. |
+| `os-tayga` | package recommended | `tayga` |  |
+| `os-telegraf` | package recommended | `telegraf`, `mqtt-metrics` (external), `luci-app-mqtt-metrics` (external) |  |
+| `os-tftp` | package recommended | `atftpd` |  |
+| `os-theme-advanced` | no equivalent |  |  |
+| `os-theme-cicada` | no equivalent |  |  |
+| `os-theme-flexcolor` | no equivalent |  |  |
+| `os-theme-rebellion` | no equivalent |  |  |
+| `os-theme-tukan` | no equivalent |  |  |
+| `os-theme-vicuna` | no equivalent |  |  |
+| `os-tinc` | package recommended | `tinc` |  |
+| `os-tor` | package recommended | `tor`, `luci-app-tor` |  |
+| `os-turnserver` | package recommended | `coturn` |  |
+| `os-udpbroadcastrelay` | no equivalent |  |  |
+| `os-upnp` | settings converted | `miniupnpd-nftables`, `luci-app-upnp` |  |
+| `os-virtualbox` | no equivalent |  |  |
+| `os-vmware` | package recommended | `open-vm-tools` |  |
+| `os-vnstat` | package recommended | `vnstat2`, `luci-app-vnstat2` |  |
+| `os-wazuh-agent` | no equivalent |  |  |
+| `os-web-proxy-sso` | no equivalent |  |  |
+| `os-wol` | package recommended | `etherwake`, `luci-app-wol` |  |
+| `os-xen` | built in |  | Xen guest drivers are part of the x86 kernel. |
+| `os-zabbix6-agent` | package recommended | `zabbix-agentd` |  |
+| `os-zabbix6-proxy` | package recommended | `zabbix-proxy` |  |
+| `os-zabbix7-agent` | package recommended | `zabbix-agentd` |  |
+| `os-zabbix7-proxy` | package recommended | `zabbix-proxy` |  |
+| `os-zabbix74-agent` | package recommended | `zabbix-agentd` |  |
+| `os-zabbix74-proxy` | package recommended | `zabbix-proxy` |  |
+| `os-zerotier` | package recommended | `zerotier` |  |

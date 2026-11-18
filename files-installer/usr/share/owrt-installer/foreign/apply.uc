@@ -5,7 +5,7 @@
 // /etc/uci-defaults/97-owrt-foreign-import:
 //
 //   ucode -S -- apply.uc PLAN [--confdir DIR] [--savedir DIR]
-//                             [--sysfs DIR] [--state DIR]
+//                             [--sysfs DIR] [--state DIR] [--root DIR]
 //
 // The plan is a data file produced by the installer. Every interface port is
 // identified by MAC address and resolved to the current Linux device name
@@ -14,32 +14,43 @@
 // If any mapped port is missing, nothing is changed: the default OpenWrt
 // network (LAN 192.168.1.1 on the first port) stays active and the reason is
 // recorded in STATE/failed. UCI changes are committed only after every
-// operation succeeded.
+// operation succeeded. Files (VPN certificates, SSH keys) and user accounts
+// are written after the commit; a failure there is logged in STATE/warnings
+// and does not undo the network configuration.
+//
+// Imported user accounts never get a password: the shadow entry is "*" so
+// key-based SSH works and the owner sets a password with passwd.
 
 'use strict';
 
-import { readfile, writefile, lsdir, stat, unlink } from 'fs';
+import { readfile, writefile, lsdir, stat, unlink, mkdir, chmod, chown } from 'fs';
 import { cursor } from 'uci';
 
 const PLACEHOLDER = /\$\{port:([A-Za-z0-9_.]+)\}/g;
 const IGNORED = /^(lo|br-|docker|veth|tun|tap|wg|ppp|ifb|gre|erspan|ip6tnl|sit|bond)/;
+const CONFIGS = [ 'network', 'dhcp', 'firewall', 'system', 'ddns', 'upnpd', 'openvpn', 'dropbear', 'rpcd' ];
+const FILE_PATHS = [
+	/^\/etc\/openvpn\/(server|client)[0-9]+\/(ca\.crt|server\.crt|server\.key|client\.crt|client\.key|tls\.key|auth\.txt)$/,
+	/^\/etc\/dropbear\/authorized_keys$/,
+];
+const USER_NAME = /^[a-z_][a-z0-9_-]{0,30}$/;
 
 function log(msg) {
 	print(`owrt-foreign-import: ${msg}\n`);
 }
 
 function usage() {
-	warn('usage: apply.uc PLAN [--confdir DIR] [--savedir DIR] [--sysfs DIR] [--state DIR]\n');
+	warn('usage: apply.uc PLAN [--confdir DIR] [--savedir DIR] [--sysfs DIR] [--state DIR] [--root DIR]\n');
 	exit(2);
 }
 
-let opts = { confdir: null, savedir: null, sysfs: '/sys/class/net', state: null };
+let opts = { confdir: null, savedir: null, sysfs: '/sys/class/net', state: null, root: '/' };
 let plan_path = null;
 
 for (let i = 0; i < length(ARGV); i++) {
 	let a = ARGV[i];
 
-	if (a in [ '--confdir', '--savedir', '--sysfs', '--state' ])
+	if (a in [ '--confdir', '--savedir', '--sysfs', '--state', '--root' ])
 		opts[substr(a, 2)] = ARGV[++i] ?? usage();
 	else if (plan_path == null)
 		plan_path = a;
@@ -121,6 +132,38 @@ function subst(v) {
 
 let c = cursor(opts.confdir, opts.savedir);
 let touched = {};
+let deferred = [];
+let warnings = [];
+
+function rp(path) {
+	return (opts.root == '/' ? '' : opts.root) + path;
+}
+
+function mkdirp(path, mode) {
+	let cur = '';
+
+	for (let part in split(path, '/')) {
+		if (part == '')
+			continue;
+
+		cur += '/' + part;
+
+		if (!stat(cur))
+			mkdir(cur, mode ?? 0755);
+	}
+}
+
+// Packages installed by the installer may not have created their default
+// configuration (or a plan may target a service that is not installed);
+// UCI needs the file to exist.
+function load_config(config) {
+	let dir = opts.confdir ?? rp('/etc/config');
+
+	if (!stat(`${dir}/${config}`))
+		writefile(`${dir}/${config}`, '');
+
+	c.load(config);
+}
 
 function set_values(config, sid, values) {
 	for (let k, v in values ?? {}) {
@@ -149,11 +192,31 @@ try {
 	for (let o in plan.ops) {
 		let config = o.config;
 
-		if (!(config in [ 'network', 'dhcp', 'firewall', 'system' ]))
+		if (config == 'file' || config == 'user') {
+			push(deferred, o);
+
+			if (o.op == 'user' && o.luci && match(o.name ?? '', USER_NAME)) {
+				if (!touched.rpcd) {
+					load_config('rpcd');
+					touched.rpcd = true;
+				}
+
+				let sid = c.add('rpcd', 'login');
+
+				c.set('rpcd', sid, 'username', o.name);
+				c.set('rpcd', sid, 'password', `\$p\$${o.name}`);
+				c.set('rpcd', sid, 'read', [ '*' ]);
+				c.set('rpcd', sid, 'write', [ '*' ]);
+			}
+
+			continue;
+		}
+
+		if (!(config in CONFIGS))
 			die(`unsupported config ${config}`);
 
 		if (!touched[config]) {
-			c.load(config);
+			load_config(config);
 			touched[config] = true;
 		}
 
@@ -200,6 +263,121 @@ catch (e) {
 
 	fail(`could not apply the plan: ${e.message}`);
 }
+
+// Files and accounts ----------------------------------------------------
+
+function write_file(f) {
+	if (!length(filter(FILE_PATHS, (re) => match(f.path ?? '', re))))
+		die(`file ${f.path} is not allowed`);
+
+	if (type(f.content) != 'string')
+		die(`file ${f.path} has no content`);
+
+	let path = rp(f.path);
+	let content = f.content;
+
+	mkdirp(replace(path, /\/[^\/]*$/, ''), 0700);
+
+	if (f.append) {
+		let old = readfile(path) ?? '';
+		let have = {};
+
+		for (let l in split(old, '\n'))
+			have[l] = true;
+
+		let add = filter(split(content, '\n'), (l) => l != '' && !have[l]);
+
+		content = old + ((old != '' && substr(old, -1) != '\n') ? '\n' : '') +
+			(length(add) ? join('\n', add) + '\n' : '');
+	}
+
+	if (writefile(path, content) == null)
+		die(`could not write ${f.path}`);
+
+	chmod(path, f.mode == '0644' ? 0644 : 0600);
+}
+
+function line_add(text, line) {
+	return text + ((text != '' && substr(text, -1) != '\n') ? '\n' : '') + line + '\n';
+}
+
+function add_user(u) {
+	if (!match(u.name ?? '', USER_NAME))
+		die(`invalid user name ${u.name}`);
+
+	let passwd = readfile(rp('/etc/passwd')) ?? '';
+	let shadow = readfile(rp('/etc/shadow')) ?? '';
+	let group = readfile(rp('/etc/group')) ?? '';
+	let used = {};
+
+	for (let l in split(passwd, '\n')) {
+		let f = split(l, ':');
+
+		if (f[0] == u.name) {
+			push(warnings, `user ${u.name} already exists; left unchanged`);
+			return;
+		}
+
+		if (length(f) > 2)
+			used[f[2]] = true;
+	}
+
+	let uid = (type(u.uid) == 'int' && u.uid >= 1000 && u.uid < 60000 && !used[`${u.uid}`]) ? u.uid : null;
+
+	for (let n = 1000; uid == null && n < 60000; n++)
+		if (!used[`${n}`])
+			uid = n;
+
+	let gid = 100;
+	let m = match(group, /(^|\n)users:[^:]*:([0-9]+):/);
+
+	if (m)
+		gid = int(m[2]);
+	else
+		group = line_add(group, 'users:x:100:');
+
+	let gecos = replace(u.gecos ?? '', /[:\r\n]/g, '');
+	let home = `/home/${u.name}`;
+
+	writefile(rp('/etc/group'), group);
+	writefile(rp('/etc/passwd'), line_add(passwd, `${u.name}:x:${uid}:${gid}:${gecos}:${home}:/bin/ash`));
+	writefile(rp('/etc/shadow'), line_add(shadow, `${u.name}:*:${int(time() / 86400)}:0:99999:7:::`));
+	chmod(rp('/etc/shadow'), 0600);
+
+	mkdirp(rp('/home'), 0755);
+	mkdir(rp(home), 0700);
+	chown(rp(home), uid, gid);
+
+	let keys = filter(u.keys ?? [], (k) => type(k) == 'string' && !match(k, /[[:cntrl:]]/));
+
+	if (length(keys)) {
+		mkdir(rp(`${home}/.ssh`), 0700);
+		writefile(rp(`${home}/.ssh/authorized_keys`), join('\n', keys) + '\n');
+		chmod(rp(`${home}/.ssh/authorized_keys`), 0600);
+		chown(rp(`${home}/.ssh`), uid, gid);
+		chown(rp(`${home}/.ssh/authorized_keys`), uid, gid);
+	}
+
+	log(`created user ${u.name} (uid ${uid}) without a password; set one with passwd ${u.name}`);
+}
+
+for (let o in deferred) {
+	try {
+		if (o.op == 'file')
+			write_file(o);
+		else if (o.op == 'user')
+			add_user(o);
+	}
+	catch (e) {
+		push(warnings, `${o.op} ${o.path ?? o.name}: ${e.message}`);
+	}
+}
+
+for (let w in warnings)
+	log(`warning: ${w}`);
+
+if (length(warnings))
+	mark('warnings', join('\n', warnings) + '\n');
 
 if (stat(`${opts.state}/failed`))
 	unlink(`${opts.state}/failed`);

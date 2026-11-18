@@ -28,6 +28,8 @@ target_version="$(sed -n '1p' "$target_version_file")"
 [ "$target_version" = "$OPENWRT_VERSION" ] ||
 	die "Target image is OpenWrt $target_version, expected $OPENWRT_VERSION. Run: make target"
 
+"$PROJECT_DIR/scripts/build-foreign-bundle.sh"
+
 log "Embedding target payload"
 cp "$target_image" "$payload"
 cp "$PROJECT_DIR/files-target/etc/uci-defaults/98-installer-network" "$network_applier"

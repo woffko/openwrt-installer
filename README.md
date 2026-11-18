@@ -262,17 +262,43 @@ Converted on first boot:
 
 - WAN/LAN/OPT interfaces with static IPv4, DHCP, PPPoE, DHCPv6, tracked IPv6
   prefixes, static IPv6, MTU, and MAC overrides;
-- 802.1Q VLANs, gateways, and static routes;
+- 802.1Q VLANs, LAGG (as Linux bonding: failover, LACP, load balance, round
+  robin), bridges, gateways, and static routes;
 - hostname, domain, time zone, DNS servers, and NTP servers;
 - DHCP pools, static DHCP leases, DNS host overrides, and domain overrides;
-- one firewall zone per interface with masquerading on uplinks, LAN-to-uplink
-  forwarding, and IPv4 port forwards.
+- firewall: one fw4 zone per interface, host/network aliases as fw4 ipsets,
+  port aliases expanded in rules, filter rules in source order (a rule
+  becomes a forward rule and, when it can match the router itself, an input
+  rule), floating quick rules, the anti-lockout rule, "block private
+  networks", default deny, IPv4 port forwards, hybrid/manual outbound NAT
+  (masquerade, SNAT, no-NAT), and 1:1 NAT; NAT reflection follows the source;
+- WireGuard tunnels and peers, OpenVPN servers and clients in TLS mode with
+  their CA, certificate, key, and tls-auth/tls-crypt key;
+- Dynamic DNS (ddns-scripts) and UPnP/NAT-PMP (miniupnpd);
+- SSH: administrator SSH keys are added to root; other administrator and
+  shell users are created with their SSH keys and a LuCI login.
 
-Firewall filter rules, aliases, outbound/1:1 NAT rules, LAGG, bridges, VPNs,
-packages, and user accounts are not converted; the root password is not
-imported. Every converted, approximated, and skipped item is listed in the
-review and saved to `/etc/owrt-installer/foreign/report.txt` together with
-the original configuration (`source-config.xml`, mode `0600`).
+Passwords of user accounts are never imported. The root password and every
+imported user's password must be set after first boot (LuCI or `passwd`);
+imported users have no usable password until then. Service credentials that
+the configuration needs to work (PPPoE, Dynamic DNS, OpenVPN client
+authentication) are transferred.
+
+Only the OpenWrt packages that the converted settings need (for example
+`kmod-wireguard`, `openvpn-openssl`, `kmod-bonding`, `ddns-scripts`,
+`miniupnpd-nftables`) are installed. They come from an offline bundle in the
+installer image that holds the official signed feed indexes and packages of
+the embedded release, so no network access is needed. Installed packages of
+the source system are mapped to OpenWrt equivalents, including packages from
+woffko repositories, and listed as recommendations in the report; see
+[FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
+
+Not converted and reported: IPsec, traffic shaper and limiters, gateway
+groups, CARP, captive portal, Kea subnets, schedules, policy routing,
+dynamic alias types (URL tables, GeoIP, host names), and the settings of
+recommended packages. Every converted, approximated, and skipped item is
+listed in the review and saved to `/etc/owrt-installer/foreign/report.txt`
+together with the original configuration (`source-config.xml`, mode `0600`).
 
 The plan is applied once by `/etc/uci-defaults/97-owrt-foreign-import`. Ports
 are located by MAC address, so different Linux device names after boot are
@@ -576,7 +602,8 @@ The installed system also contains `/etc/openwrt-installer-release`.
 
 - Continue the pfSense/OPNsense import roadmap in
   `FOREIGN_CONFIG_IMPORT_PLAN.md`: exact mapping from a migration bundle,
-  encrypted backups, filter rules and aliases, LAGG, bridges, and VPNs.
+  encrypted backups, IPsec, traffic shaping, multi-WAN, and conversion of
+  settings for more packages.
 - Export a validated RAM rescue snapshot to a selected USB device before the
   destructive confirmation.
 - Investigate read-only rescue for squashfs plus overlay installations.
@@ -625,9 +652,12 @@ make config-import-smoke
 ```
 
 Run the pfSense/OPNsense import tests (XML parser, adapters, interface mapping,
-UCI translation, first-boot applier, and installer flow). The first run builds
-a host `ucode` with the `uci` module from pinned OpenWrt sources into
-`build/host-tools/ucode`; it needs `cmake`, a C compiler, and network access:
+UCI translation of network, firewall, VPN, and services, first-boot applier
+including files and user accounts, offline package installation, package
+catalog consistency, and installer flow). The first run builds a host `ucode`
+with the `uci` module from pinned OpenWrt sources into
+`build/host-tools/ucode`; it needs `cmake`, a C compiler, `openssl`, and
+network access:
 
 ```sh
 make foreign-import-smoke
