@@ -1,0 +1,539 @@
+# shellcheck shell=sh
+# shellcheck disable=SC2034
+#
+# pfSense/OPNsense config.xml import. The XML is copied to a private RAM
+# workspace, parsed and translated by the ucode converter, and the resulting
+# plan is applied on first boot by /etc/uci-defaults/97-owrt-foreign-import.
+# Nothing in this file evaluates content from the imported configuration.
+
+FOREIGN_LIB_DIR="${OWRT_FOREIGN_LIB_DIR:-/usr/share/owrt-installer/foreign}"
+FOREIGN_UCODE="${OWRT_FOREIGN_UCODE:-ucode}"
+FOREIGN_ZONEINFO="${OWRT_FOREIGN_ZONEINFO:-/usr/share/ucode/luci/zoneinfo.uc}"
+FOREIGN_SYSFS_NET="${OWRT_FOREIGN_SYSFS_NET:-/sys/class/net}"
+FOREIGN_MAX_BYTES="${OWRT_FOREIGN_MAX_BYTES:-33554432}"
+FOREIGN_RAM_RESERVE_BYTES="${OWRT_FOREIGN_RAM_RESERVE_BYTES:-67108864}"
+FOREIGN_IDENTIFY_SECONDS="${OWRT_FOREIGN_IDENTIFY_SECONDS:-30}"
+
+foreign_import_reset_state() {
+	FOREIGN_PRODUCT=""
+	FOREIGN_CONFIG_VERSION=""
+	FOREIGN_HOSTNAME=""
+	FOREIGN_SHA256=""
+	FOREIGN_SIZE=""
+	FOREIGN_SOURCE_LABEL=""
+	FOREIGN_MAPPING_LEVEL=""
+	FOREIGN_PORTS_TOTAL=0
+	FOREIGN_PORTS_UNRESOLVED=0
+	FOREIGN_PORTS_EXCLUDED=0
+	FOREIGN_CONVERTED=0
+	FOREIGN_APPROXIMATED=0
+	FOREIGN_SKIPPED=0
+	FOREIGN_MAP_ERRORS=0
+	FOREIGN_FIRST_ERROR=""
+}
+
+foreign_import_clear_workspace() {
+	case "$FOREIGN_WORKDIR" in
+		"${TMPDIR:-/tmp}"/owrt-foreign.*) rm -rf "$FOREIGN_WORKDIR" ;;
+	esac
+	FOREIGN_WORKDIR=""
+	foreign_import_reset_state
+}
+
+foreign_import_init_workspace() {
+	foreign_import_clear_workspace
+	FOREIGN_WORKDIR="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/owrt-foreign.XXXXXX")" || {
+		FOREIGN_WORKDIR=""
+		FOREIGN_ERROR="Could not create the private import workspace."
+		return 1
+	}
+	chmod 0700 "$FOREIGN_WORKDIR" || {
+		FOREIGN_ERROR="Could not secure the private import workspace."
+		return 1
+	}
+	: > "$FOREIGN_WORKDIR/maps"
+}
+
+foreign_import_converter_ready() {
+	command -v "$FOREIGN_UCODE" >/dev/null 2>&1 && [ -r "$FOREIGN_LIB_DIR/convert.uc" ]
+}
+
+foreign_import_convert() {
+	"$FOREIGN_UCODE" -S -- "$FOREIGN_LIB_DIR/convert.uc" "$@"
+}
+
+foreign_import_mem_available_bytes() {
+	if [ "${OWRT_IMPORT_TEST_MODE:-0}" = "1" ] &&
+		is_positive_integer "${OWRT_IMPORT_TEST_MEM_AVAILABLE:-}"; then
+		printf '%s\n' "$OWRT_IMPORT_TEST_MEM_AVAILABLE"
+		return 0
+	fi
+	foreign_mem_kib="$(awk '$1 == "MemAvailable:" { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
+	is_positive_integer "$foreign_mem_kib" || return 1
+	printf '%s\n' "$((foreign_mem_kib * 1024))"
+}
+
+# Network inventory for the converter:
+# name|mac|perm_mac|driver|sysfs_path|vendor:device|carrier
+foreign_import_write_inventory() {
+	foreign_inventory="$1"
+	if [ "${OWRT_IMPORT_TEST_MODE:-0}" = "1" ] && [ -n "${OWRT_FOREIGN_TEST_INVENTORY:-}" ]; then
+		cp "$OWRT_FOREIGN_TEST_INVENTORY" "$foreign_inventory"
+		return
+	fi
+	: > "$foreign_inventory"
+	if [ "$FOREIGN_LINKS_UP" != "1" ]; then
+		# Carrier is only reported for interfaces that are up. Bringing links up
+		# without addresses is harmless in the live installer.
+		for foreign_devpath in "$FOREIGN_SYSFS_NET"/*; do
+			[ -e "$foreign_devpath/device" ] || continue
+			is_ignored_nic "$(basename "$foreign_devpath")" && continue
+			ip link set "$(basename "$foreign_devpath")" up >/dev/null 2>&1 || true
+		done
+		FOREIGN_LINKS_UP=1
+		sleep 3
+	fi
+	for foreign_devpath in "$FOREIGN_SYSFS_NET"/*; do
+		[ -e "$foreign_devpath/device" ] || continue
+		foreign_name="$(basename "$foreign_devpath")"
+		is_ignored_nic "$foreign_name" && continue
+		foreign_mac="$(lower "$(cat "$foreign_devpath/address" 2>/dev/null || true)")"
+		is_valid_mac "$foreign_mac" || continue
+		foreign_perm="$(ethtool -P "$foreign_name" 2>/dev/null | awk '{ print tolower($NF) }')"
+		is_valid_mac "$foreign_perm" || foreign_perm="$foreign_mac"
+		[ "$foreign_perm" != "00:00:00:00:00:00" ] || foreign_perm="$foreign_mac"
+		foreign_driver="$(basename "$(readlink -f "$foreign_devpath/device/driver" 2>/dev/null)" 2>/dev/null || true)"
+		foreign_path="$(readlink -f "$foreign_devpath/device" 2>/dev/null || true)"
+		foreign_ids="$(cat "$foreign_devpath/device/vendor" 2>/dev/null || printf unknown):$(cat "$foreign_devpath/device/device" 2>/dev/null || printf unknown)"
+		foreign_carrier="$(cat "$foreign_devpath/carrier" 2>/dev/null || printf 0)"
+		[ "$foreign_carrier" = "1" ] || foreign_carrier=0
+		printf '%s|%s|%s|%s|%s|%s|%s\n' "$foreign_name" "$foreign_mac" "$foreign_perm" \
+			"${foreign_driver:-unknown}" "$foreign_path" "$foreign_ids" "$foreign_carrier" \
+			>> "$foreign_inventory"
+	done
+}
+
+foreign_import_set_map() {
+	foreign_map_port="$1"
+	foreign_map_ref="$2"
+	grep -v "^$foreign_map_port=" "$FOREIGN_WORKDIR/maps" > "$FOREIGN_WORKDIR/maps.new" || true
+	[ -z "$foreign_map_ref" ] || printf '%s=%s\n' "$foreign_map_port" "$foreign_map_ref" >> "$FOREIGN_WORKDIR/maps.new"
+	mv "$FOREIGN_WORKDIR/maps.new" "$FOREIGN_WORKDIR/maps"
+}
+
+foreign_import_read_summary() {
+	while IFS='=' read -r foreign_key foreign_value; do
+		case "$foreign_key" in
+			product) FOREIGN_PRODUCT="$foreign_value" ;;
+			config_version) FOREIGN_CONFIG_VERSION="$foreign_value" ;;
+			hostname) FOREIGN_HOSTNAME="$foreign_value" ;;
+			ports_total) FOREIGN_PORTS_TOTAL="$foreign_value" ;;
+			ports_unresolved) FOREIGN_PORTS_UNRESOLVED="$foreign_value" ;;
+			ports_excluded) FOREIGN_PORTS_EXCLUDED="$foreign_value" ;;
+			mapping_level) FOREIGN_MAPPING_LEVEL="$foreign_value" ;;
+			converted) FOREIGN_CONVERTED="$foreign_value" ;;
+			approximated) FOREIGN_APPROXIMATED="$foreign_value" ;;
+			skipped) FOREIGN_SKIPPED="$foreign_value" ;;
+			errors) FOREIGN_MAP_ERRORS="$foreign_value" ;;
+			first_error) FOREIGN_FIRST_ERROR="$foreign_value" ;;
+		esac
+	done < "$FOREIGN_WORKDIR/out/summary.txt"
+}
+
+foreign_import_product_label() {
+	case "$FOREIGN_PRODUCT" in
+		pfsense) printf '%s' "pfSense" ;;
+		opnsense) printf '%s' "OPNsense" ;;
+		*) printf '%s' "${FOREIGN_PRODUCT:-unknown}" ;;
+	esac
+}
+
+foreign_import_analyze() {
+	FOREIGN_ERROR=""
+	foreign_import_write_inventory "$FOREIGN_WORKDIR/inventory.txt" || {
+		FOREIGN_ERROR="Could not read the network interfaces of this machine."
+		return 1
+	}
+	set -- --config "$FOREIGN_WORKDIR/config.xml" --inventory "$FOREIGN_WORKDIR/inventory.txt" \
+		--out "$FOREIGN_WORKDIR/out" --sha256 "$FOREIGN_SHA256" --source "$FOREIGN_SOURCE_LABEL"
+	[ ! -r "$FOREIGN_ZONEINFO" ] || set -- "$@" --zoneinfo "$FOREIGN_ZONEINFO"
+	while IFS= read -r foreign_map_line; do
+		[ -n "$foreign_map_line" ] && set -- "$@" --map "$foreign_map_line"
+	done < "$FOREIGN_WORKDIR/maps"
+	rm -rf "$FOREIGN_WORKDIR/out"
+	if ! foreign_import_convert analyze "$@" > "$FOREIGN_WORKDIR/convert.log" 2>&1; then
+		FOREIGN_ERROR="$(head -n 1 "$FOREIGN_WORKDIR/convert.log")"
+		[ -n "$FOREIGN_ERROR" ] || FOREIGN_ERROR="The configuration could not be converted."
+		return 1
+	fi
+	chmod 0600 "$FOREIGN_WORKDIR/out/plan.json" 2>/dev/null || true
+	foreign_import_read_summary
+	append_install_log "INFO: Foreign import: $(foreign_import_product_label) mapping=$FOREIGN_MAPPING_LEVEL converted=$FOREIGN_CONVERTED approximated=$FOREIGN_APPROXIMATED skipped=$FOREIGN_SKIPPED unresolved=$FOREIGN_PORTS_UNRESOLVED"
+	autostart_serial_marker "OWRT_INSTALLER_FOREIGN_MAPPING=$FOREIGN_MAPPING_LEVEL:$FOREIGN_PORTS_UNRESOLVED"
+}
+
+foreign_import_copy_to_ram() {
+	foreign_source_file="$1"
+	if [ ! -f "$foreign_source_file" ] || [ -L "$foreign_source_file" ]; then
+		FOREIGN_ERROR="The selected configuration is not a regular file."
+		return 1
+	fi
+	foreign_import_init_workspace || return 1
+	FOREIGN_SIZE="$(stat -c '%s' "$foreign_source_file" 2>/dev/null || true)"
+	is_positive_integer "$FOREIGN_SIZE" || {
+		FOREIGN_ERROR="Could not determine the configuration file size."
+		return 1
+	}
+	[ "$FOREIGN_SIZE" -le "$FOREIGN_MAX_BYTES" ] || {
+		FOREIGN_ERROR="The configuration file exceeds the 32 MiB limit."
+		return 1
+	}
+	foreign_ram="$(foreign_import_mem_available_bytes || true)"
+	is_positive_integer "$foreign_ram" || {
+		FOREIGN_ERROR="Could not determine available RAM for the configuration."
+		return 1
+	}
+	# The parser keeps a tree of the document; reserve generously.
+	[ "$foreign_ram" -ge "$((FOREIGN_SIZE * 16 + FOREIGN_RAM_RESERVE_BYTES))" ] || {
+		FOREIGN_ERROR="Not enough free RAM to validate this configuration safely."
+		return 1
+	}
+	cp "$foreign_source_file" "$FOREIGN_WORKDIR/config.xml" || {
+		FOREIGN_ERROR="Could not copy the configuration into RAM."
+		return 1
+	}
+	chmod 0600 "$FOREIGN_WORKDIR/config.xml"
+	[ "$(stat -c '%s' "$FOREIGN_WORKDIR/config.xml" 2>/dev/null)" = "$FOREIGN_SIZE" ] || {
+		FOREIGN_ERROR="The RAM copy of the configuration is incomplete."
+		return 1
+	}
+	FOREIGN_SHA256="$(sha256sum "$FOREIGN_WORKDIR/config.xml" | awk '{ print $1 }')"
+}
+
+foreign_import_detect() {
+	FOREIGN_ERROR=""
+	foreign_detect="$(foreign_import_convert detect "$FOREIGN_WORKDIR/config.xml" 2> "$FOREIGN_WORKDIR/detect.log")" || {
+		FOREIGN_ERROR="$(head -n 1 "$FOREIGN_WORKDIR/detect.log")"
+		[ -n "$FOREIGN_ERROR" ] || FOREIGN_ERROR="The file is not a supported pfSense or OPNsense configuration."
+		return 1
+	}
+	FOREIGN_PRODUCT="${foreign_detect%%|*}"
+	foreign_detect_rest="${foreign_detect#*|}"
+	FOREIGN_CONFIG_VERSION="${foreign_detect_rest%%|*}"
+	FOREIGN_HOSTNAME="${foreign_detect_rest#*|}"
+}
+
+foreign_import_prepare_file() {
+	foreign_requested="$1"
+	FOREIGN_ERROR=""
+	foreign_import_converter_ready || {
+		FOREIGN_ERROR="The configuration converter (ucode) is not available in this installer."
+		return 1
+	}
+	printf '%s\n' "$foreign_requested" | LC_ALL=C grep -Eq '^[A-Za-z0-9_./@+,:=% -]+$' || {
+		FOREIGN_ERROR="The configuration path contains unsupported characters."
+		return 1
+	}
+	foreign_import_copy_to_ram "$foreign_requested" || return 1
+	FOREIGN_SOURCE_LABEL="$foreign_requested"
+	foreign_import_detect || return 1
+}
+
+# USB discovery -----------------------------------------------------------
+
+foreign_import_scan_usb() {
+	: > "$FOREIGN_FILE_LIST"
+	config_import_enumerate_partitions || return 1
+	foreign_scan_id=0
+	while IFS='|' read -r foreign_device foreign_fstype foreign_size foreign_label foreign_test_source; do
+		[ -n "$foreign_device" ] || continue
+		if ! config_import_mount_source "$foreign_device" "$foreign_fstype" "$foreign_test_source"; then
+			warn "$CONFIG_IMPORT_ERROR"
+			continue
+		fi
+		find "$CONFIG_IMPORT_MOUNTDIR" -xdev -maxdepth 5 -type f -name '*.xml' \
+			-size -32769k -print > "$CONFIG_IMPORT_SCAN_LIST" 2>/dev/null || true
+		while IFS= read -r foreign_found; do
+			foreign_relative="${foreign_found#"$CONFIG_IMPORT_MOUNTDIR"/}"
+			config_import_safe_source_relative_path "$foreign_relative" || continue
+			# Cheap pre-filter: only files that look like firewall configurations.
+			head -c 4096 "$foreign_found" 2>/dev/null |
+				grep -Eq '<(pfsense|opnsense)>|BEGIN config.xml' || continue
+			foreign_scan_id=$((foreign_scan_id + 1))
+			[ "$foreign_scan_id" -le 256 ] || break
+			printf '%s|%s|%s|%s|%s|%s|%s\n' "$foreign_scan_id" "$foreign_device" "$foreign_fstype" \
+				"$foreign_relative" "$foreign_label" "$foreign_test_source" \
+				"$(basename "$foreign_relative")" >> "$FOREIGN_FILE_LIST"
+		done < "$CONFIG_IMPORT_SCAN_LIST"
+		config_import_unmount_source
+	done < "$CONFIG_IMPORT_PARTITION_LIST"
+	config_import_unmount_source
+}
+
+foreign_import_select_usb_file() {
+	FOREIGN_ERROR=""
+	foreign_import_converter_ready || {
+		FOREIGN_ERROR="The configuration converter (ucode) is not available in this installer."
+		return 1
+	}
+	foreign_import_scan_usb || {
+		FOREIGN_ERROR="$CONFIG_IMPORT_ERROR"
+		return 1
+	}
+	[ -s "$FOREIGN_FILE_LIST" ] || {
+		FOREIGN_ERROR="No pfSense or OPNsense config.xml was found on USB media within five directory levels."
+		return 1
+	}
+	menu_reset
+	while IFS='|' read -r foreign_id foreign_device foreign_fstype foreign_relative foreign_label \
+		foreign_test_source foreign_display; do
+		menu_add "$foreign_id" "$foreign_display [$foreign_device $foreign_fstype ${foreign_label:-unlabeled}]"
+	done < "$FOREIGN_FILE_LIST"
+	menu_add "__back" "Back to installation type"
+	menu_note "The file is copied to RAM and converted before the erase review. The USB media is not modified."
+	select_from_menu "Select pfSense/OPNsense configuration" "configuration file"
+	[ "$SELECTED_VALUE" != "__back" ] || return 2
+	foreign_line="$(sed -n "${SELECTED_VALUE}p" "$FOREIGN_FILE_LIST")"
+	[ -n "$foreign_line" ] || {
+		FOREIGN_ERROR="The selected configuration entry disappeared."
+		return 1
+	}
+	foreign_device="$(printf '%s\n' "$foreign_line" | cut -d '|' -f 2)"
+	foreign_fstype="$(printf '%s\n' "$foreign_line" | cut -d '|' -f 3)"
+	foreign_relative="$(printf '%s\n' "$foreign_line" | cut -d '|' -f 4)"
+	foreign_label="$(printf '%s\n' "$foreign_line" | cut -d '|' -f 5)"
+	foreign_test_source="$(printf '%s\n' "$foreign_line" | cut -d '|' -f 6)"
+	config_import_mount_source "$foreign_device" "$foreign_fstype" "$foreign_test_source" || {
+		FOREIGN_ERROR="$CONFIG_IMPORT_ERROR"
+		return 1
+	}
+	if ! foreign_import_copy_to_ram "$CONFIG_IMPORT_MOUNTDIR/$foreign_relative"; then
+		config_import_unmount_source
+		return 1
+	fi
+	config_import_unmount_source
+	FOREIGN_SOURCE_LABEL="$foreign_device (${foreign_label:-unlabeled}) :: /$foreign_relative"
+	foreign_import_detect || return 1
+}
+
+# Mapping review ------------------------------------------------------------
+
+foreign_import_level_label() {
+	case "$1" in
+		inferred) printf '%s' "inferred - same driver family and PCI order" ;;
+		manual) printf '%s' "selected" ;;
+		excluded) printf '%s' "excluded" ;;
+		unresolved) printf '%s' "NOT MAPPED" ;;
+		*) printf '%s' "$1" ;;
+	esac
+}
+
+foreign_import_show_report() {
+	foreign_report="$FOREIGN_WORKDIR/out/report.txt"
+	if ui_dialog_active; then
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Conversion report" \
+			--scrolltext --textbox "$foreign_report" 0 0 || true
+		return 0
+	fi
+	printf '\n'
+	cat "$foreign_report"
+	printf '\nPress Enter to continue. '
+	IFS= read -r foreign_ignored || true
+}
+
+foreign_import_identify_port() {
+	foreign_port="$1"
+	foreign_roles="$2"
+	foreign_before="$FOREIGN_WORKDIR/carrier.before"
+	: > "$foreign_before"
+	for foreign_devpath in "$FOREIGN_SYSFS_NET"/*; do
+		foreign_name="$(basename "$foreign_devpath")"
+		is_ignored_nic "$foreign_name" && continue
+		[ -e "$foreign_devpath/device" ] || continue
+		ip link set "$foreign_name" up >/dev/null 2>&1 || true
+	done
+	sleep 2
+	for foreign_devpath in "$FOREIGN_SYSFS_NET"/*; do
+		foreign_name="$(basename "$foreign_devpath")"
+		is_ignored_nic "$foreign_name" && continue
+		[ -e "$foreign_devpath/device" ] || continue
+		printf '%s %s\n' "$foreign_name" "$(cat "$foreign_devpath/carrier" 2>/dev/null || printf 0)" >> "$foreign_before"
+	done
+	ui_notice "Identify $foreign_port" "After pressing Enter, plug in or unplug the cable of $foreign_port ($foreign_roles) within $FOREIGN_IDENTIFY_SECONDS seconds."
+	foreign_found=""
+	foreign_waited=0
+	while [ "$foreign_waited" -lt "$FOREIGN_IDENTIFY_SECONDS" ] && [ -z "$foreign_found" ]; do
+		sleep 1
+		foreign_waited=$((foreign_waited + 1))
+		while read -r foreign_name foreign_old; do
+			foreign_now="$(cat "$FOREIGN_SYSFS_NET/$foreign_name/carrier" 2>/dev/null || printf 0)"
+			if [ "$foreign_now" != "$foreign_old" ]; then
+				foreign_found="$foreign_name"
+				break
+			fi
+		done < "$foreign_before"
+	done
+	if [ -z "$foreign_found" ]; then
+		ui_notice "No link change" "No cable change was detected. The mapping of $foreign_port is unchanged."
+		return 0
+	fi
+	foreign_import_set_map "$foreign_port" "$foreign_found"
+	ui_notice "Port identified" "$foreign_port ($foreign_roles) is now mapped to $foreign_found."
+}
+
+foreign_import_choose_nic() {
+	foreign_port="$1"
+	foreign_roles="$2"
+	menu_reset
+	while IFS='|' read -r foreign_name foreign_mac foreign_driver foreign_family foreign_carrier; do
+		[ -n "$foreign_name" ] || continue
+		foreign_link=down
+		[ "$foreign_carrier" = "1" ] && foreign_link=up
+		menu_add "$foreign_name" "$foreign_name $foreign_mac driver=$foreign_driver (FreeBSD $foreign_family) link=$foreign_link"
+	done < "$FOREIGN_WORKDIR/out/nics.txt"
+	menu_add "__identify" "Identify by plugging or unplugging its cable"
+	menu_add "__auto" "Use the automatic suggestion"
+	menu_add "__none" "Do not use this port (its interfaces are skipped)"
+	menu_add "__back" "Back to the mapping review"
+	menu_note "Select the OpenWrt network device that is cabled where $foreign_port ($foreign_roles) was."
+	select_from_menu "Map $foreign_port" "network device"
+	case "$SELECTED_VALUE" in
+		__back) return 0 ;;
+		__identify) foreign_import_identify_port "$foreign_port" "$foreign_roles" ;;
+		__auto) foreign_import_set_map "$foreign_port" "" ;;
+		__none) foreign_import_set_map "$foreign_port" "none" ;;
+		*) foreign_import_set_map "$foreign_port" "$SELECTED_VALUE" ;;
+	esac
+}
+
+foreign_import_review_mapping() {
+	while :; do
+		foreign_import_analyze || return 1
+		menu_reset
+		while IFS='|' read -r foreign_port foreign_roles foreign_ifname foreign_mac foreign_driver \
+			foreign_level foreign_carrier foreign_note; do
+			[ -n "$foreign_port" ] || continue
+			if [ -n "$foreign_ifname" ]; then
+				foreign_link=down
+				[ "$foreign_carrier" = "1" ] && foreign_link=up
+				menu_add "port:$foreign_port" "$foreign_port [$foreign_roles] -> $foreign_ifname $foreign_mac link=$foreign_link ($(foreign_import_level_label "$foreign_level"))"
+			else
+				menu_add "port:$foreign_port" "$foreign_port [$foreign_roles] -> $(foreign_import_level_label "$foreign_level")"
+			fi
+		done < "$FOREIGN_WORKDIR/out/mapping.txt"
+		if [ "$FOREIGN_PORTS_UNRESOLVED" = "0" ]; then
+			menu_add "continue" "Continue with this mapping"
+		fi
+		menu_add "report" "View conversion report ($FOREIGN_CONVERTED converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped)"
+		menu_add "__back" "Back"
+		if [ "$FOREIGN_PORTS_UNRESOLVED" != "0" ]; then
+			menu_warning "Some source ports are not mapped. Select each port to choose its network device, or exclude it."
+		elif [ "$FOREIGN_MAPPING_LEVEL" = "inferred" ]; then
+			menu_warning "Mapping was inferred from driver family and PCI order. Verify the cabling before continuing; select a port to change it."
+		else
+			menu_note "Review the mapping; select a port to change it."
+		fi
+		select_from_menu "$(foreign_import_product_label) interface mapping" "mapping action"
+		case "$SELECTED_VALUE" in
+			continue) return 0 ;;
+			report) foreign_import_show_report ;;
+			__back) return 2 ;;
+			port:*)
+				foreign_port="${SELECTED_VALUE#port:}"
+				foreign_roles="$(awk -F'|' -v p="$foreign_port" '$1 == p { print $2; exit }' "$FOREIGN_WORKDIR/out/mapping.txt")"
+				foreign_import_choose_nic "$foreign_port" "$foreign_roles"
+				;;
+		esac
+	done
+}
+
+foreign_import_ready_notice() {
+	ui_notice "Configuration ready" "$(foreign_import_product_label) configuration from host ${FOREIGN_HOSTNAME:-unknown}: $FOREIGN_CONVERTED items converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped. It is applied on first boot; the full report is saved to /etc/owrt-installer/foreign/report.txt. USB media is no longer mounted."
+}
+
+# Requested (non-interactive) import ---------------------------------------
+
+foreign_import_prepare_requested() {
+	foreign_import_prepare_file "$FOREIGN_SOURCE_REQUEST" || return 1
+	while IFS= read -r foreign_map_line; do
+		[ -n "$foreign_map_line" ] || continue
+		foreign_import_set_map "${foreign_map_line%%=*}" "${foreign_map_line#*=}"
+	done < "$FOREIGN_MAP_REQUEST_LIST"
+	foreign_import_analyze || return 1
+	if [ "$FOREIGN_MAP_ERRORS" != "0" ]; then
+		FOREIGN_ERROR="$FOREIGN_FIRST_ERROR"
+		return 1
+	fi
+	if [ "$FOREIGN_PORTS_UNRESOLVED" != "0" ]; then
+		FOREIGN_ERROR="Unmapped source ports: $(awk -F'|' '$6 == "unresolved" { printf "%s ", $1 }' "$FOREIGN_WORKDIR/out/mapping.txt")- use --nic-map PORT=MAC or PORT=none"
+		return 1
+	fi
+	if [ "$FOREIGN_MAPPING_LEVEL" = "inferred" ] && [ "$FOREIGN_ACCEPT_INFERRED" != "1" ]; then
+		FOREIGN_ERROR="Inferred mapping needs --accept-inferred-mapping or --nic-map for every port: $(awk -F'|' '$6 == "inferred" { printf "%s=%s ", $1, $4 }' "$FOREIGN_WORKDIR/out/mapping.txt")"
+		return 1
+	fi
+	return 0
+}
+
+# Review and installation ---------------------------------------------------
+
+foreign_import_summary_lines() {
+	printf 'Source config: %s (schema %s), host %s\n' "$(foreign_import_product_label)" \
+		"${FOREIGN_CONFIG_VERSION:-unknown}" "${FOREIGN_HOSTNAME:-unknown}"
+	printf 'Config file: %s\n' "$FOREIGN_SOURCE_LABEL"
+	printf 'Config SHA-256: %s\n' "$FOREIGN_SHA256"
+	while IFS='|' read -r foreign_port foreign_roles foreign_ifname foreign_mac foreign_driver \
+		foreign_level foreign_carrier foreign_note; do
+		[ -n "$foreign_port" ] || continue
+		printf 'Port %s [%s]: %s %s (%s)\n' "$foreign_port" "$foreign_roles" "${foreign_ifname:--}" \
+			"$foreign_mac" "$(foreign_import_level_label "$foreign_level")"
+	done < "$FOREIGN_WORKDIR/out/mapping.txt"
+	while IFS='|' read -r foreign_key foreign_descr foreign_port foreign_proto foreign_address foreign_uplink; do
+		[ -n "$foreign_key" ] || continue
+		foreign_kind=""
+		[ "$foreign_uplink" = "1" ] && foreign_kind=" uplink"
+		printf 'Interface %s (%s): %s %s via %s%s\n' "$foreign_key" "$foreign_descr" "$foreign_proto" \
+			"$foreign_address" "${foreign_port:-?}" "$foreign_kind"
+	done < "$FOREIGN_WORKDIR/out/interfaces.txt"
+	printf 'Conversion: %s converted, %s approximated, %s skipped; applied on first boot\n' \
+		"$FOREIGN_CONVERTED" "$FOREIGN_APPROXIMATED" "$FOREIGN_SKIPPED"
+}
+
+foreign_import_apply_to_target() {
+	foreign_root="$1"
+	[ "$INSTALL_MODE" = "foreign" ] || return 0
+	[ -s "$FOREIGN_WORKDIR/out/plan.json" ] || die "The converted configuration plan is missing"
+	if [ ! -x "$foreign_root/usr/bin/ucode" ] || [ ! -e "$foreign_root/usr/lib/ucode/uci.so" ]; then
+		die "The written OpenWrt image has no ucode uci module; the imported configuration cannot be applied. The default OpenWrt network is active."
+	fi
+	foreign_target_dir="$foreign_root/etc/owrt-installer/foreign"
+	rm -rf "$foreign_target_dir"
+	mkdir -p "$foreign_target_dir" || die "Could not create the imported configuration directory"
+	chmod 0700 "$foreign_target_dir" || die "Could not secure the imported configuration directory"
+	for foreign_file in plan.json report.txt mapping.txt interfaces.txt; do
+		cp "$FOREIGN_WORKDIR/out/$foreign_file" "$foreign_target_dir/$foreign_file" ||
+			die "Could not install $foreign_file for the imported configuration"
+		chmod 0600 "$foreign_target_dir/$foreign_file"
+	done
+	cp "$FOREIGN_WORKDIR/config.xml" "$foreign_target_dir/source-config.xml" ||
+		die "Could not keep the source configuration for reference"
+	chmod 0600 "$foreign_target_dir/source-config.xml"
+	cp "$FOREIGN_LIB_DIR/apply.uc" "$foreign_target_dir/apply.uc" ||
+		die "Could not install the first-boot configuration applier"
+	chmod 0600 "$foreign_target_dir/apply.uc"
+	if [ -L "$foreign_root/etc/uci-defaults" ] ||
+		{ [ -e "$foreign_root/etc/uci-defaults" ] && [ ! -d "$foreign_root/etc/uci-defaults" ]; }; then
+		rm -rf "$foreign_root/etc/uci-defaults" || die "Could not replace conflicting uci-defaults path"
+	fi
+	mkdir -p "$foreign_root/etc/uci-defaults" || die "Could not create installed uci-defaults directory"
+	cp "$FOREIGN_LIB_DIR/97-owrt-foreign-import" "$foreign_root/etc/uci-defaults/97-owrt-foreign-import" ||
+		die "Could not install the first-boot import hook"
+	chmod 0755 "$foreign_root/etc/uci-defaults/97-owrt-foreign-import" ||
+		die "Could not mark the first-boot import hook executable"
+	log "Installed $(foreign_import_product_label) configuration plan for first boot"
+}
+
+foreign_import_reset_state
+FOREIGN_WORKDIR=""
+FOREIGN_ERROR=""
+FOREIGN_LINKS_UP=0

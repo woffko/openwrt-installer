@@ -238,6 +238,60 @@ owrt-install --target /dev/nvme0n1 \
 Use `--config-import-policy full` only for a trusted complete backup. Use
 `--import-network wizard` to configure LAN/WAN after importing it.
 
+### Import pfSense or OPNsense configuration
+
+Choose **Import pfSense/OPNsense configuration from USB** to migrate a firewall
+to OpenWrt. Export an unencrypted `config.xml` from the pfSense or OPNsense web
+interface (Diagnostics/System > Backup) to a FAT32, exFAT, NTFS, or ext4 USB
+stick. The installer lists files whose content starts like a pfSense or
+OPNsense configuration, copies the selected file into private RAM, unmounts
+the USB media, and converts it with a ucode parser that rejects DTD and entity
+declarations, unknown entities, and oversized or deeply nested documents.
+
+Interface names such as `igb0` or `em1` are FreeBSD names and do not exist on
+Linux. When the installer runs on the same hardware, each source port is
+mapped to a Linux network device by driver family (`igb` -> `igb`, `em` ->
+`e1000`/`e1000e`, `vtnet` -> `virtio_net`, and others) and depth-first PCI
+order, which is how FreeBSD numbers its interfaces. The mapping screen shows
+every source port, its roles, the proposed device, MAC address, link state,
+and whether the choice was inferred or selected. Any port can be changed,
+identified by plugging or unplugging its cable, or excluded. Installation
+cannot continue while a port is unmapped.
+
+Converted on first boot:
+
+- WAN/LAN/OPT interfaces with static IPv4, DHCP, PPPoE, DHCPv6, tracked IPv6
+  prefixes, static IPv6, MTU, and MAC overrides;
+- 802.1Q VLANs, gateways, and static routes;
+- hostname, domain, time zone, DNS servers, and NTP servers;
+- DHCP pools, static DHCP leases, DNS host overrides, and domain overrides;
+- one firewall zone per interface with masquerading on uplinks, LAN-to-uplink
+  forwarding, and IPv4 port forwards.
+
+Firewall filter rules, aliases, outbound/1:1 NAT rules, LAGG, bridges, VPNs,
+packages, and user accounts are not converted; the root password is not
+imported. Every converted, approximated, and skipped item is listed in the
+review and saved to `/etc/owrt-installer/foreign/report.txt` together with
+the original configuration (`source-config.xml`, mode `0600`).
+
+The plan is applied once by `/etc/uci-defaults/97-owrt-foreign-import`. Ports
+are located by MAC address, so different Linux device names after boot are
+handled. If any mapped port is missing, nothing is changed, the default
+OpenWrt network (LAN `192.168.1.1` on the first port) stays active, and the
+reason is written to `/etc/owrt-installer/foreign/failed`.
+
+Automation requires an explicit mapping decision:
+
+```sh
+owrt-install --target /dev/sda --import-foreign /path/to/config.xml \
+  --accept-inferred-mapping
+owrt-install --target /dev/sda --import-foreign /path/to/config.xml \
+  --nic-map igb0=00:11:22:33:44:55 --nic-map igb1=eth1 --nic-map em0=none
+```
+
+Encrypted backups are rejected with a message; export an unencrypted file
+instead.
+
 ### Storage profiles, rescue, and upgrades
 
 After target selection, the storage wizard offers four explicit profiles:
@@ -520,6 +574,9 @@ The installed system also contains `/etc/openwrt-installer-release`.
 
 ## Future Work
 
+- Continue the pfSense/OPNsense import roadmap in
+  `FOREIGN_CONFIG_IMPORT_PLAN.md`: exact mapping from a migration bundle,
+  encrypted backups, filter rules and aliases, LAGG, bridges, and VPNs.
 - Export a validated RAM rescue snapshot to a selected USB device before the
   destructive confirmation.
 - Investigate read-only rescue for squashfs plus overlay installations.
@@ -565,6 +622,15 @@ Run the deterministic USB backup validation and restore matrix without QEMU:
 
 ```sh
 make config-import-smoke
+```
+
+Run the pfSense/OPNsense import tests (XML parser, adapters, interface mapping,
+UCI translation, first-boot applier, and installer flow). The first run builds
+a host `ucode` with the `uci` module from pinned OpenWrt sources into
+`build/host-tools/ucode`; it needs `cmake`, a C compiler, and network access:
+
+```sh
+make foreign-import-smoke
 ```
 
 Run deterministic storage geometry and RAM-rescue validation without QEMU:

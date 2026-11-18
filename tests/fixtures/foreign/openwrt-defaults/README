@@ -1,0 +1,3 @@
+# Default OpenWrt 25.12.5 configuration used by foreign-import tests.
+# dhcp and firewall are copied from the x86/64 ImageBuilder rootfs; network and
+# system follow the config_generate output for a two-port x86 system.

@@ -1,0 +1,6 @@
+igb0|52:54:00:0c:00:01|pci0|slot=3 function=0 dbsf=pci0:0:3:0 handle=\_SB_.PCI0.S18_
+igb1|52:54:00:0c:00:02|pci1|slot=0 function=0 dbsf=pci0:1:0:0 handle=\_SB_.PCI0.S80_.S00_
+em0|52:54:00:0c:00:03|pci2|slot=0 function=0 dbsf=pci0:2:0:0 handle=\_SB_.PCI0.S81_.S00_
+vtnet0|52:54:00:0c:00:04|virtio_pci0|slot=0 function=0 dbsf=pci0:3:0:0 handle=\_SB_.PCI0.S88_.S00_
+vmx0|52:54:00:0c:00:06|pci4|slot=0 function=0 dbsf=pci0:4:0:0 handle=\_SB_.PCI0.S90_.S00_
+em1|52:54:00:0c:00:05|pci0|slot=30 function=0 dbsf=pci0:0:30:0 handle=\_SB_.PCI0.SF0_

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Apply an imported pfSense/OPNsense configuration once on first boot.
+# Installed by the OpenWrt x86 installer only for foreign-configuration imports.
+
+STATE=/etc/owrt-installer/foreign
+
+[ -f "$STATE/plan.json" ] || exit 0
+[ ! -f "$STATE/applied" ] || exit 0
+
+if command -v ucode >/dev/null 2>&1 && [ -f "$STATE/apply.uc" ]; then
+	ucode -S -- "$STATE/apply.uc" "$STATE/plan.json" 2>&1 | logger -t owrt-installer
+else
+	printf '%s\n' 'ucode or the applier is missing; the default network configuration is kept' > "$STATE/failed"
+	logger -t owrt-installer 'foreign import: ucode or applier missing; default network kept'
+fi
+
+exit 0

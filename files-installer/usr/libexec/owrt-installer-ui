@@ -1323,9 +1323,16 @@ Write scope: partition table and data partitions preserved; system partitions 1 
 			fi
 			;;
 		esac
+		if [ "${INSTALL_MODE:-clean}" = "foreign" ]; then
+			body="$body
+$(foreign_import_summary_lines)"
+		fi
 		if [ "${NETWORK_SOURCE:-wizard}" = "imported" ]; then
 			body="$body
 Network: imported from backup"
+		elif [ "${NETWORK_SOURCE:-wizard}" = "foreign" ]; then
+			body="$body
+Network: converted from $(foreign_import_product_label) configuration"
 		elif [ "$SKIP_NETWORK" = "1" ]; then
 			body="$body
 Network: keep OpenWrt defaults"
@@ -1413,8 +1420,16 @@ ALL DATA ON $TARGET WILL BE ERASED."
 			ui_line_warning "WRITE SCOPE: p1/p2 replaced; partition table and validated data partitions preserved."
 		;;
 	esac
+	if [ "${INSTALL_MODE:-clean}" = "foreign" ]; then
+		foreign_import_summary_lines > "${FOREIGN_WORKDIR:-/tmp}/summary.lines" 2>/dev/null || true
+		while IFS= read -r foreign_summary_line; do
+			ui_line "$foreign_summary_line"
+		done < "${FOREIGN_WORKDIR:-/tmp}/summary.lines"
+	fi
 	if [ "${NETWORK_SOURCE:-wizard}" = "imported" ]; then
 		ui_line "Network: imported from backup"
+	elif [ "${NETWORK_SOURCE:-wizard}" = "foreign" ]; then
+		ui_line "Network: converted from $(foreign_import_product_label) configuration"
 	elif [ "$SKIP_NETWORK" = "1" ]; then
 		ui_line "Network: keep OpenWrt defaults"
 	else

@@ -25,7 +25,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y shellcheck util-linux whiptail
+          sudo apt-get install --no-install-recommends -y shellcheck util-linux whiptail cmake libjson-c-dev pkg-config
 
       - name: Run smoke gate
         shell: bash

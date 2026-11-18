@@ -11,6 +11,8 @@ for script in \
 	"$project_dir"/files-installer/usr/libexec/owrt-installer-local-mouse \
 	"$project_dir"/files-installer/usr/libexec/owrt-installer-ui \
 	"$project_dir"/files-installer/usr/libexec/owrt-installer-config-import \
+	"$project_dir"/files-installer/usr/libexec/owrt-installer-foreign-import \
+	"$project_dir"/files-installer/usr/share/owrt-installer/foreign/97-owrt-foreign-import \
 	"$project_dir"/files-installer/usr/libexec/owrt-installer-custom-build \
 	"$project_dir"/files-installer/usr/libexec/owrt-installer-storage \
 	"$project_dir"/files-installer/usr/sbin/owrt-hardware-report \
