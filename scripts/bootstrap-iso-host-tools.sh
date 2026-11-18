@@ -23,7 +23,8 @@ log "Downloading local hybrid ISO host tools"
 		xorriso \
 		libisoburn1t64 \
 		libburn4t64 \
-		libisofs6t64
+		libisofs6t64 \
+		zstd
 )
 
 for archive in "$cache_dir"/*.deb; do

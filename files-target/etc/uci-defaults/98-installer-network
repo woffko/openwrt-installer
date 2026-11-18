@@ -63,6 +63,15 @@ uci -q delete network.wan || true
 uci -q delete network.wan6 || true
 uci -q delete network.br_lan || true
 
+# config_generate creates an anonymous br-lan device with the board default
+# port. Remove every device named br-lan so only the selected port remains.
+while :; do
+	br_index="$(uci -q show network |
+		sed -n "s/^network\.@device\[\([0-9][0-9]*\)\]\.name='br-lan'$/\1/p" | head -n 1)"
+	[ -n "$br_index" ] || break
+	uci -q delete "network.@device[$br_index]" || break
+done
+
 uci -q set network.br_lan=device
 uci -q set network.br_lan.name='br-lan'
 uci -q set network.br_lan.type='bridge'
