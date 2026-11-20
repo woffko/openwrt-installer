@@ -70,6 +70,11 @@ INSTALL_MODE="clean"
 NETWORK_SOURCE="wizard"
 CONFIG_IMPORT_SOURCE_REQUEST=""
 FOREIGN_SOURCE_REQUEST=""
+FOREIGN_PASSWORD_FILE_REQUEST=""
+FOREIGN_DISK_REQUEST=""
+FOREIGN_DHCP_CHOICE=""
+FOREIGN_LUCI_KEA_CHOICE=""
+FOREIGN_DNS_CHOICE=""
 FOREIGN_ACCEPT_INFERRED=0
 CONFIG_IMPORT_POLICY_REQUEST=""
 CONFIG_IMPORT_NETWORK_REQUEST=""
@@ -369,6 +374,9 @@ cleanup() {
 	case "$CONFIG_IMPORT_WORKDIR" in
 		"${TMPDIR:-/tmp}"/owrt-import.*) rm -rf "$CONFIG_IMPORT_WORKDIR" ;;
 	esac
+	if command -v foreign_disk_cleanup >/dev/null 2>&1; then
+		foreign_disk_cleanup
+	fi
 	case "${FOREIGN_WORKDIR:-}" in
 		"${TMPDIR:-/tmp}"/owrt-foreign.*) rm -rf "$FOREIGN_WORKDIR" ;;
 	esac
@@ -462,6 +470,10 @@ Usage:
   owrt-install --target /dev/nvme0n1 --config-backup FILE --import-network keep
   owrt-install --target /dev/nvme0n1 --import-foreign /path/to/config.xml --accept-inferred-mapping
   owrt-install --target /dev/nvme0n1 --import-foreign FILE --nic-map igb0=MAC --nic-map igb1=MAC
+  owrt-install --target /dev/nvme0n1 --import-foreign FILE --import-foreign-password-file PWFILE \
+    --accept-inferred-mapping
+  owrt-install --target /dev/sda --import-foreign-disk
+  owrt-install --target /dev/sda --import-foreign-disk /dev/sda3
   owrt-install --target /dev/nvme0n1 --root-size fill
   owrt-install --target /dev/nvme0n1 --root-size image
   owrt-install --target /dev/nvme0n1 --root-size 8GiB
@@ -489,10 +501,22 @@ newer than the embedded image; network failure falls back to the embedded image.
 /CUSTOM_BUILD on the installer, remastered ISO, USB, or Ventoy media.
 --config-backup accepts a standard OpenWrt sysupgrade .tar.gz, validates and
 stages it in RAM, and applies it only after the target image has been written.
---import-foreign converts an unencrypted pfSense or OPNsense config.xml. Source
-ports such as igb0 are mapped to this machine's network devices by driver
-family and PCI order; non-interactive use needs --accept-inferred-mapping or
+--import-foreign converts a pfSense or OPNsense config.xml. Source ports such
+as igb0 are mapped to this machine's network devices by driver family and PCI
+order; non-interactive use needs --accept-inferred-mapping or
 --nic-map PORT=MAC|IFNAME|none for every port. The plan is applied on first boot.
+An encrypted backup is decrypted in RAM; interactive mode asks for its password,
+non-interactive use reads the first line of --import-foreign-password-file. The
+password is never passed on a command line, logged, or stored.
+--import-foreign-disk [DEVICE] reads the configuration of an installed pfSense
+or OPNsense from a local disk (also the target) before anything is erased:
+UFS2 and ZFS are read in user space, read-only, nothing is mounted or imported.
+The MAC addresses in the old system's boot log map the ports exactly. DEVICE
+names a disk or partition when several firewalls are found.
+A source that served DHCP with Kea keeps Kea and gets luci-app-kea unless
+--foreign-dhcp dnsmasq or --foreign-luci-kea no is given; a source that
+resolved DNS with Unbound keeps Unbound unless --foreign-dns dnsmasq is given.
+Other sources use dnsmasq and odhcpd, the OpenWrt defaults.
 --storage-profile accepts compatible, expanded, fill, or custom. Compatible is
 the default and creates an ext4 /mnt/data partition from 80% of the space after
 the unchanged image root, leaving 20% unallocated. --data-partition accepts
@@ -1618,13 +1642,37 @@ select_target_disk() {
 	TARGET="$SELECTED_VALUE"
 }
 
+# Look once per session for an installed pfSense/OPNsense on the local disks.
+scan_foreign_disks_for_menu() {
+	[ "$FOREIGN_DISK_SCANNED" = "0" ] || return 0
+	foreign_import_converter_ready || return 0
+	foreign_disk_init || return 0
+	foreign_disk_enumerate
+	if [ -s "$FOREIGN_DISK_DIR/partitions" ]; then
+		ui_install_stage "Look for pfSense/OPNsense" \
+			"Reading the configuration of an installed firewall from the local disks. Nothing is mounted or written." \
+			"$INSTALL_LOG"
+	fi
+	foreign_disk_scan || true
+}
+
 select_installation_type() {
 	menu_reset
+	if [ "$(foreign_disk_found_count)" != "0" ]; then
+		cut -d'|' -f1 "$FOREIGN_DISK_DIR/found" > "$FOREIGN_DISK_DIR/menu-ids"
+		while IFS= read -r foreign_menu_id; do
+			menu_add "foreign-disk:$foreign_menu_id" "Import $(foreign_disk_describe "$foreign_menu_id")"
+		done < "$FOREIGN_DISK_DIR/menu-ids"
+	fi
 	menu_add "clean" "Clean installation"
 	menu_add "import" "Import OpenWrt backup from USB"
 	menu_add "foreign" "Import pfSense/OPNsense configuration from USB"
 	menu_add "__back" "Back to target disk selection"
-	menu_note "Imports are validated and converted in RAM before the erase review."
+	if [ "$(foreign_disk_found_count)" != "0" ]; then
+		menu_note "An installed pfSense/OPNsense was found; that disk was only read. Its configuration and the MAC addresses of its ports can be imported. Imports are validated and converted in RAM before the erase review."
+	else
+		menu_note "Imports are validated and converted in RAM before the erase review."
+	fi
 	select_from_menu "Select installation type" "installation type"
 	SELECTED_INSTALL_MODE="$SELECTED_VALUE"
 }
@@ -2224,10 +2272,22 @@ prepare_requested_config_import() {
 	INSTALL_MODE="import"
 }
 
+# $1: "usb" or "disk:ID" (an installed firewall found on a local disk).
 prepare_interactive_foreign_import() {
+	foreign_source="${1:-usb}"
 	while :; do
 		foreign_status=0
-		foreign_import_select_usb_file || foreign_status=$?
+		case "$foreign_source" in
+			disk:*)
+				foreign_disk_choose_history "${foreign_source#disk:}" || foreign_status=$?
+				if [ "$foreign_status" = "0" ]; then
+					{ foreign_import_init_workspace &&
+						foreign_disk_prepare "${foreign_source#disk:}" "$FOREIGN_DISK_HISTORY_CHOICE"; } ||
+						foreign_status=1
+				fi
+				;;
+			*) foreign_import_select_usb_file || foreign_status=$? ;;
+		esac
 		case "$foreign_status" in
 			0) ;;
 			2)
@@ -3688,6 +3748,7 @@ run_install() {
 				if [ "$STORAGE_EXISTING_FOUND" = "1" ]; then
 					select_existing_installation_action
 				else
+					scan_foreign_disks_for_menu
 					select_installation_type
 				fi
 				case "$SELECTED_INSTALL_MODE" in
@@ -3714,7 +3775,15 @@ run_install() {
 						reset_rescue_metadata
 						config_import_clear_workspace
 						foreign_status=0
-						prepare_interactive_foreign_import || foreign_status=$?
+						prepare_interactive_foreign_import usb || foreign_status=$?
+						[ "$foreign_status" -eq 0 ] || continue
+						;;
+					foreign-disk:*)
+						reset_rescue_metadata
+						config_import_clear_workspace
+						foreign_status=0
+						prepare_interactive_foreign_import "disk:${SELECTED_INSTALL_MODE#foreign-disk:}" ||
+							foreign_status=$?
 						[ "$foreign_status" -eq 0 ] || continue
 						;;
 					rescue)
@@ -3933,6 +4002,43 @@ parse_args() {
 				FOREIGN_SOURCE_REQUEST="$2"
 				shift 2
 				;;
+			--import-foreign-disk)
+				if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then
+					printf '%s\n' "$2" | grep -Eq '^/dev/[A-Za-z0-9_.-]+$' ||
+						die "Invalid --import-foreign-disk device: $2"
+					FOREIGN_DISK_REQUEST="$2"
+					shift 2
+				else
+					FOREIGN_DISK_REQUEST="auto"
+					shift
+				fi
+				;;
+			--foreign-dhcp)
+				case "${2:-}" in
+					kea|dnsmasq) FOREIGN_DHCP_CHOICE="$2" ;;
+					*) die "--foreign-dhcp requires kea or dnsmasq" ;;
+				esac
+				shift 2
+				;;
+			--foreign-luci-kea)
+				case "${2:-}" in
+					yes|no) FOREIGN_LUCI_KEA_CHOICE="$2" ;;
+					*) die "--foreign-luci-kea requires yes or no" ;;
+				esac
+				shift 2
+				;;
+			--foreign-dns)
+				case "${2:-}" in
+					unbound|dnsmasq) FOREIGN_DNS_CHOICE="$2" ;;
+					*) die "--foreign-dns requires unbound or dnsmasq" ;;
+				esac
+				shift 2
+				;;
+			--import-foreign-password-file)
+				[ "$#" -ge 2 ] || die "--import-foreign-password-file requires a file"
+				FOREIGN_PASSWORD_FILE_REQUEST="$2"
+				shift 2
+				;;
 			--nic-map)
 				[ "$#" -ge 2 ] || die "--nic-map requires PORT=MAC, PORT=IFNAME, or PORT=none"
 				printf '%s\n' "$2" | grep -Eq '^[a-z][a-z0-9_.]{0,30}=([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}|[A-Za-z0-9_.-]{1,15})$' ||
@@ -4047,6 +4153,15 @@ parse_args() {
 		[ -z "$CONFIG_IMPORT_POLICY_REQUEST" ] ||
 			die "--config-import-policy requires --config-backup"
 	fi
+	if [ -n "$FOREIGN_DISK_REQUEST" ]; then
+		[ -z "$FOREIGN_SOURCE_REQUEST" ] ||
+			die "--import-foreign-disk cannot be combined with --import-foreign"
+		[ -z "$FOREIGN_PASSWORD_FILE_REQUEST" ] ||
+			die "--import-foreign-password-file applies to --import-foreign files only"
+		[ -n "$TARGET" ] || die "--import-foreign-disk requires --target"
+		# The checks below apply to both foreign import sources.
+		FOREIGN_SOURCE_REQUEST="disk:$FOREIGN_DISK_REQUEST"
+	fi
 	if [ -n "$FOREIGN_SOURCE_REQUEST" ]; then
 		[ -n "$TARGET" ] || die "--import-foreign requires --target"
 		[ -z "$CONFIG_IMPORT_SOURCE_REQUEST" ] ||
@@ -4061,6 +4176,10 @@ parse_args() {
 			die "--import-network cannot be combined with --import-foreign"
 	else
 		[ ! -s "$FOREIGN_MAP_REQUEST_LIST" ] || die "--nic-map requires --import-foreign"
+		[ -z "$FOREIGN_PASSWORD_FILE_REQUEST" ] ||
+			die "--import-foreign-password-file requires --import-foreign"
+		[ -z "$FOREIGN_DHCP_CHOICE$FOREIGN_LUCI_KEA_CHOICE$FOREIGN_DNS_CHOICE" ] ||
+			die "--foreign-dhcp, --foreign-luci-kea, and --foreign-dns require --import-foreign or --import-foreign-disk"
 		[ "$FOREIGN_ACCEPT_INFERRED" != "1" ] || die "--accept-inferred-mapping requires --import-foreign"
 	fi
 	[ "$RESCUE_EXISTING" != "1" ] || [ "$SAFE_UPGRADE_EXISTING" != "1" ] ||

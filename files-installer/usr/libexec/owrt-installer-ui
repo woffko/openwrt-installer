@@ -874,6 +874,12 @@ ui_discard_escape_sequence() {
 	done
 }
 
+# BusyBox ash supports "read -s" (no echo); dash and other shells may not.
+ui_read_silent_supported() {
+	# shellcheck disable=SC3045
+	printf 'x\n' | { IFS= read -s -r ui_silent_probe; } 2>/dev/null
+}
+
 ui_read_form_input() {
 	input_default="$1"
 	input_secret="$2"
@@ -947,6 +953,14 @@ ui_read_form_input() {
 			die "Input cancelled"
 		fi
 		ui_restore_tty
+		printf '\n'
+	elif [ "$input_secret" = "1" ] && [ -t 0 ] && ui_read_silent_supported; then
+		# The installer image has no stty; BusyBox ash turns echo off itself.
+		# shellcheck disable=SC3045 # read -s is checked by ui_read_silent_supported.
+		if ! IFS= read -s -r input_answer; then
+			printf '\n'
+			die "Input cancelled"
+		fi
 		printf '\n'
 	elif ! IFS= read -r input_answer; then
 		die "Input cancelled"

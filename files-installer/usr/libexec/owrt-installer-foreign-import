@@ -15,6 +15,17 @@ FOREIGN_RAM_RESERVE_BYTES="${OWRT_FOREIGN_RAM_RESERVE_BYTES:-67108864}"
 FOREIGN_IDENTIFY_SECONDS="${OWRT_FOREIGN_IDENTIFY_SECONDS:-30}"
 FOREIGN_BUNDLE_DIR="${OWRT_FOREIGN_BUNDLE_DIR:-/usr/share/owrt-installer/foreign-packages}"
 FOREIGN_APK="${OWRT_FOREIGN_APK:-apk}"
+FOREIGN_OPENSSL="${OWRT_FOREIGN_OPENSSL:-openssl}"
+FOREIGN_MAX_PBKDF2_ITER="${OWRT_FOREIGN_MAX_PBKDF2_ITER:-5000000}"
+FOREIGN_PASSWORD_ATTEMPTS="${OWRT_FOREIGN_PASSWORD_ATTEMPTS:-5}"
+FOREIGN_GRUB_FSTEST="${OWRT_FOREIGN_GRUB_FSTEST:-grub-fstest}"
+FOREIGN_ZDB="${OWRT_FOREIGN_ZDB:-zdb}"
+FOREIGN_BLOCKDEV="${OWRT_FOREIGN_BLOCKDEV:-blockdev}"
+FOREIGN_GPT_UFS="516e7cb6-6ecf-11d6-8ff8-00022d09712b"
+FOREIGN_GPT_ZFS="516e7cba-6ecf-11d6-8ff8-00022d09712b"
+FOREIGN_DISK_DIR=""
+FOREIGN_DISK_SCANNED=0
+FOREIGN_DISK_RESTORE_RW=""
 
 foreign_import_reset_state() {
 	FOREIGN_PRODUCT=""
@@ -34,6 +45,12 @@ foreign_import_reset_state() {
 	FOREIGN_FIRST_ERROR=""
 	FOREIGN_PACKAGES_REQUIRED=0
 	FOREIGN_PACKAGES_RECOMMENDED=0
+	FOREIGN_ENCRYPTION=""
+	FOREIGN_DHCP_SOURCE=""
+	FOREIGN_DHCP_BACKEND=""
+	FOREIGN_LUCI_KEA=""
+	FOREIGN_DNS_SOURCE=""
+	FOREIGN_DNS_BACKEND=""
 }
 
 foreign_import_clear_workspace() {
@@ -142,6 +159,11 @@ foreign_import_read_summary() {
 			first_error) FOREIGN_FIRST_ERROR="$foreign_value" ;;
 			packages_required) FOREIGN_PACKAGES_REQUIRED="$foreign_value" ;;
 			packages_recommended) FOREIGN_PACKAGES_RECOMMENDED="$foreign_value" ;;
+			dhcp_source) FOREIGN_DHCP_SOURCE="$foreign_value" ;;
+			dhcp_backend) FOREIGN_DHCP_BACKEND="$foreign_value" ;;
+			luci_kea) FOREIGN_LUCI_KEA="$foreign_value" ;;
+			dns_source) FOREIGN_DNS_SOURCE="$foreign_value" ;;
+			dns_backend) FOREIGN_DNS_BACKEND="$foreign_value" ;;
 		esac
 	done < "$FOREIGN_WORKDIR/out/summary.txt"
 }
@@ -163,6 +185,10 @@ foreign_import_analyze() {
 	set -- --config "$FOREIGN_WORKDIR/config.xml" --inventory "$FOREIGN_WORKDIR/inventory.txt" \
 		--out "$FOREIGN_WORKDIR/out" --sha256 "$FOREIGN_SHA256" --source "$FOREIGN_SOURCE_LABEL"
 	[ ! -r "$FOREIGN_ZONEINFO" ] || set -- "$@" --zoneinfo "$FOREIGN_ZONEINFO"
+	[ ! -s "$FOREIGN_WORKDIR/source-macs.txt" ] || set -- "$@" --source-macs "$FOREIGN_WORKDIR/source-macs.txt"
+	[ -z "${FOREIGN_DHCP_CHOICE:-}" ] || set -- "$@" --dhcp "$FOREIGN_DHCP_CHOICE"
+	[ -z "${FOREIGN_LUCI_KEA_CHOICE:-}" ] || set -- "$@" --luci-kea "$FOREIGN_LUCI_KEA_CHOICE"
+	[ -z "${FOREIGN_DNS_CHOICE:-}" ] || set -- "$@" --dns "$FOREIGN_DNS_CHOICE"
 	while IFS= read -r foreign_map_line; do
 		[ -n "$foreign_map_line" ] && set -- "$@" --map "$foreign_map_line"
 	done < "$FOREIGN_WORKDIR/maps"
@@ -229,6 +255,225 @@ foreign_import_detect() {
 	FOREIGN_HOSTNAME="${foreign_detect_rest#*|}"
 }
 
+# Encrypted backups -------------------------------------------------------
+#
+# Both products export "---- BEGIN config.xml ----" envelopes that hold the
+# base64 of `openssl enc -aes-256-cbc` output. OPNsense 21.7 and later names
+# the cipher, digest, and PBKDF2 iterations in header lines and uses exactly
+# those (without headers: MD5 and no PBKDF2). pfSense has no header lines and
+# tries SHA-256 with PBKDF2 at 500000 and then 10000 iterations, then MD5
+# without PBKDF2. The same order is used here, and a result is accepted only
+# when it is a pfSense or OPNsense XML document. The password lives only in
+# a 0600 file inside the private RAM workspace and reaches openssl through
+# `-pass file:`, never through a command line.
+
+foreign_import_is_encrypted() {
+	[ "$(head -c 64 "$1" 2>/dev/null | head -n 1 | tr -d '\r')" = "---- BEGIN config.xml ----" ]
+}
+
+foreign_import_parse_envelope() {
+	LC_ALL=C awk -v body="$FOREIGN_CRYPT_DIR/body.b64" -v hdr="$FOREIGN_CRYPT_DIR/headers" '
+		{ sub(/\r$/, "") }
+		NR == 1 { if ($0 != "---- BEGIN config.xml ----") bad = 1; next }
+		bad { exit }
+		$0 == "---- END config.xml ----" { ended = 1; exit }
+		!inbody && /^[A-Za-z0-9]+:/ {
+			key = tolower(substr($0, 1, index($0, ":") - 1))
+			val = substr($0, index($0, ":") + 1)
+			sub(/:.*/, "", val)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			printf "%s=%s\n", key, val > hdr
+			next
+		}
+		$0 == "" { next }
+		/^[A-Za-z0-9+\/=]+$/ { inbody = 1; printf "%s", $0 > body; bytes += length($0); next }
+		{ bad = 1; exit }
+		END { exit (bad || !ended || bytes == 0) ? 1 : 0 }
+	' "$FOREIGN_WORKDIR/config.xml"
+}
+
+foreign_import_header_value() {
+	[ -r "$FOREIGN_CRYPT_DIR/headers" ] || return 0
+	sed -n "s/^$1=//p" "$FOREIGN_CRYPT_DIR/headers" | tail -n 1
+}
+
+# One "cipher|digest|iterations" line per parameter set to try.
+foreign_import_crypt_candidates() {
+	if [ -r "$FOREIGN_CRYPT_DIR/headers" ] &&
+		grep -Eq '^(cipher|hash|pbkdf2)=' "$FOREIGN_CRYPT_DIR/headers"; then
+		# BusyBox tr has no character classes; awk lowercases.
+		foreign_cipher="$(foreign_import_header_value cipher | awk '{ print tolower($0) }')"
+		foreign_md="$(foreign_import_header_value hash | awk '{ print tolower($0) }')"
+		foreign_iter="$(foreign_import_header_value pbkdf2)"
+		[ -n "$foreign_cipher" ] || foreign_cipher="aes-256-cbc"
+		[ -n "$foreign_md" ] || foreign_md="md5"
+		case "$foreign_cipher" in
+			aes-128-cbc|aes-192-cbc|aes-256-cbc) ;;
+			*)
+				FOREIGN_ERROR="The encrypted backup uses an unsupported cipher."
+				return 1
+				;;
+		esac
+		case "$foreign_md" in
+			md5|sha1|sha224|sha256|sha384|sha512) ;;
+			*)
+				FOREIGN_ERROR="The encrypted backup uses an unsupported digest."
+				return 1
+				;;
+		esac
+		if [ -n "$foreign_iter" ]; then
+			if ! { printf '%s\n' "$foreign_iter" | grep -Eq '^[1-9][0-9]{0,8}$' &&
+				[ "$foreign_iter" -le "$FOREIGN_MAX_PBKDF2_ITER" ]; }; then
+				FOREIGN_ERROR="The encrypted backup names an unsupported PBKDF2 iteration count."
+				return 1
+			fi
+		fi
+		printf '%s|%s|%s\n' "$foreign_cipher" "$foreign_md" "$foreign_iter"
+		return 0
+	fi
+	printf '%s\n' 'aes-256-cbc|sha256|500000' 'aes-256-cbc|sha256|10000' 'aes-256-cbc|md5|'
+}
+
+foreign_import_try_decrypt() {
+	rm -f "$FOREIGN_CRYPT_DIR/config.dec"
+	if [ -n "$3" ]; then
+		(umask 077; "$FOREIGN_OPENSSL" enc -d "-$1" -md "$2" -pbkdf2 -iter "$3" -a -A \
+			-in "$FOREIGN_CRYPT_DIR/body.b64" -out "$FOREIGN_CRYPT_DIR/config.dec" \
+			-pass "file:$FOREIGN_CRYPT_DIR/pass") >/dev/null 2>&1 || return 1
+	else
+		(umask 077; "$FOREIGN_OPENSSL" enc -d "-$1" -md "$2" -a -A \
+			-in "$FOREIGN_CRYPT_DIR/body.b64" -out "$FOREIGN_CRYPT_DIR/config.dec" \
+			-pass "file:$FOREIGN_CRYPT_DIR/pass") >/dev/null 2>&1 || return 1
+	fi
+	foreign_dec_size="$(stat -c '%s' "$FOREIGN_CRYPT_DIR/config.dec" 2>/dev/null || true)"
+	is_positive_integer "$foreign_dec_size" && [ "$foreign_dec_size" -le "$FOREIGN_MAX_BYTES" ] || return 1
+	# A wrong key passes the CBC padding check now and then; require XML.
+	head -c 4096 "$FOREIGN_CRYPT_DIR/config.dec" | LC_ALL=C grep -aEq '<(pfsense|opnsense)[ >]' || return 1
+}
+
+foreign_import_decrypt_with_candidates() {
+	while IFS='|' read -r foreign_cipher foreign_md foreign_iter; do
+		[ -n "$foreign_cipher" ] || continue
+		if foreign_import_try_decrypt "$foreign_cipher" "$foreign_md" "$foreign_iter"; then
+			FOREIGN_ENCRYPTION="$(printf '%s, %s\n' "$foreign_cipher" "$foreign_md" | awk '{ print toupper($0) }')"
+			if [ -n "$foreign_iter" ]; then
+				FOREIGN_ENCRYPTION="$FOREIGN_ENCRYPTION, PBKDF2 $foreign_iter iterations"
+			else
+				FOREIGN_ENCRYPTION="$FOREIGN_ENCRYPTION, legacy key derivation"
+			fi
+			return 0
+		fi
+	done < "$FOREIGN_CRYPT_DIR/candidates"
+	return 1
+}
+
+foreign_import_password_from_file() {
+	foreign_pw_request="$1"
+	printf '%s\n' "$foreign_pw_request" | LC_ALL=C grep -Eq '^[A-Za-z0-9_./@+,:=% -]+$' || {
+		FOREIGN_ERROR="The password file path contains unsupported characters."
+		return 1
+	}
+	if [ ! -f "$foreign_pw_request" ] || [ -L "$foreign_pw_request" ]; then
+		FOREIGN_ERROR="The password file is not a regular file."
+		return 1
+	fi
+	foreign_pw_size="$(stat -c '%s' "$foreign_pw_request" 2>/dev/null || true)"
+	if ! { is_positive_integer "$foreign_pw_size" && [ "$foreign_pw_size" -le 4096 ]; }; then
+		FOREIGN_ERROR="The password file must hold the password on its first line (at most 4 KiB)."
+		return 1
+	fi
+	(umask 077; head -n 1 "$foreign_pw_request" | tr -d '\r' > "$FOREIGN_CRYPT_DIR/pass") || {
+		FOREIGN_ERROR="Could not read the password file."
+		return 1
+	}
+	[ -n "$(tr -d '\n' < "$FOREIGN_CRYPT_DIR/pass" | head -c 1)" ] || {
+		FOREIGN_ERROR="The password file is empty."
+		return 1
+	}
+}
+
+foreign_import_password_prompt() {
+	foreign_pw_error=""
+	foreign_pw_attempt=0
+	while :; do
+		prompt_secret "Backup password" "Encrypted configuration" "$foreign_pw_error" \
+			"This $1 backup is encrypted. Enter the password that was set when it was exported. The password is used only in RAM and is not stored."
+		if [ "$UI_INPUT_ACTION" = "back" ]; then
+			SELECTED_INPUT=""
+			return 2
+		fi
+		if [ -z "$SELECTED_INPUT" ]; then
+			foreign_pw_error="Enter the backup password."
+			continue
+		fi
+		(umask 077; printf '%s\n' "$SELECTED_INPUT" > "$FOREIGN_CRYPT_DIR/pass")
+		SELECTED_INPUT=""
+		foreign_import_decrypt_with_candidates && return 0
+		foreign_pw_attempt=$((foreign_pw_attempt + 1))
+		if [ "$foreign_pw_attempt" -ge "$FOREIGN_PASSWORD_ATTEMPTS" ]; then
+			FOREIGN_ERROR="The backup could not be decrypted: the password is wrong, or the backup is damaged."
+			return 1
+		fi
+		foreign_pw_error="The password is wrong, or the backup is damaged. Attempt $foreign_pw_attempt of $FOREIGN_PASSWORD_ATTEMPTS failed."
+	done
+}
+
+# $1: "interactive" (ask for the password) or "requested" (password file).
+foreign_import_decrypt_if_needed() {
+	FOREIGN_ENCRYPTION=""
+	foreign_import_is_encrypted "$FOREIGN_WORKDIR/config.xml" || return 0
+	command -v "$FOREIGN_OPENSSL" >/dev/null 2>&1 || {
+		FOREIGN_ERROR="This backup is encrypted, but openssl is not available in this installer."
+		return 1
+	}
+	FOREIGN_CRYPT_DIR="$FOREIGN_WORKDIR/encrypted"
+	rm -rf "$FOREIGN_CRYPT_DIR"
+	(umask 077; mkdir "$FOREIGN_CRYPT_DIR") || {
+		FOREIGN_ERROR="Could not prepare the decryption workspace."
+		return 1
+	}
+	foreign_crypt_status=0
+	if ! foreign_import_parse_envelope; then
+		FOREIGN_ERROR="The encrypted backup is damaged or incomplete."
+		foreign_crypt_status=1
+	elif ! foreign_import_crypt_candidates > "$FOREIGN_CRYPT_DIR/candidates"; then
+		foreign_crypt_status=1
+	elif [ -n "$FOREIGN_PASSWORD_FILE_REQUEST" ]; then
+		if foreign_import_password_from_file "$FOREIGN_PASSWORD_FILE_REQUEST"; then
+			foreign_import_decrypt_with_candidates || {
+				FOREIGN_ERROR="The backup could not be decrypted: the password is wrong, or the backup is damaged."
+				foreign_crypt_status=1
+			}
+		else
+			foreign_crypt_status=1
+		fi
+	elif [ "$1" = "interactive" ]; then
+		if grep -q '^version=OPNsense' "$FOREIGN_CRYPT_DIR/headers" 2>/dev/null; then
+			foreign_crypt_product="OPNsense"
+		else
+			foreign_crypt_product="pfSense or OPNsense"
+		fi
+		foreign_import_password_prompt "$foreign_crypt_product" || foreign_crypt_status=$?
+	else
+		FOREIGN_ERROR="This backup is encrypted. Pass its password with --import-foreign-password-file FILE."
+		foreign_crypt_status=1
+	fi
+	if [ "$foreign_crypt_status" = "0" ]; then
+		mv "$FOREIGN_CRYPT_DIR/config.dec" "$FOREIGN_WORKDIR/config.xml" || {
+			FOREIGN_ERROR="Could not store the decrypted configuration in RAM."
+			foreign_crypt_status=1
+		}
+		chmod 0600 "$FOREIGN_WORKDIR/config.xml" 2>/dev/null || true
+	fi
+	rm -rf "$FOREIGN_CRYPT_DIR"
+	FOREIGN_CRYPT_DIR=""
+	[ "$foreign_crypt_status" = "0" ] || {
+		FOREIGN_ENCRYPTION=""
+		return "$foreign_crypt_status"
+	}
+	append_install_log "INFO: Foreign import: decrypted the encrypted backup ($FOREIGN_ENCRYPTION)"
+}
+
 foreign_import_prepare_file() {
 	foreign_requested="$1"
 	FOREIGN_ERROR=""
@@ -241,7 +486,9 @@ foreign_import_prepare_file() {
 		return 1
 	}
 	foreign_import_copy_to_ram "$foreign_requested" || return 1
+	foreign_import_decrypt_if_needed requested || return 1
 	FOREIGN_SOURCE_LABEL="$foreign_requested"
+	[ -z "$FOREIGN_ENCRYPTION" ] || FOREIGN_SOURCE_LABEL="$FOREIGN_SOURCE_LABEL (encrypted)"
 	foreign_import_detect || return 1
 }
 
@@ -274,6 +521,17 @@ foreign_import_scan_usb() {
 		config_import_unmount_source
 	done < "$CONFIG_IMPORT_PARTITION_LIST"
 	config_import_unmount_source
+	foreign_import_owrt_config_first "$FOREIGN_FILE_LIST" > "$FOREIGN_FILE_LIST.sorted"
+	mv "$FOREIGN_FILE_LIST.sorted" "$FOREIGN_FILE_LIST"
+}
+
+# Files in foreign-config/ on the installer's own OWRT_CONFIG partition come
+# first; ids are line numbers, so renumber after sorting. BusyBox sort needs
+# global -n (key modifiers are ignored) for a stable numeric sort.
+foreign_import_owrt_config_first() {
+	awk -F'|' 'BEGIN { OFS = "|" }
+		{ $1 = ($5 == "OWRT_CONFIG" && $4 ~ /^foreign-config\//) ? 0 : 1; print }' "$1" |
+		sort -t'|' -s -n -k1,1 | awk -F'|' 'BEGIN { OFS = "|" } { $1 = NR; print }'
 }
 
 foreign_import_select_usb_file() {
@@ -318,14 +576,407 @@ foreign_import_select_usb_file() {
 		return 1
 	fi
 	config_import_unmount_source
+	foreign_import_decrypt_if_needed interactive || return $?
 	FOREIGN_SOURCE_LABEL="$foreign_device (${foreign_label:-unlabeled}) :: /$foreign_relative"
+	[ -z "$FOREIGN_ENCRYPTION" ] || FOREIGN_SOURCE_LABEL="$FOREIGN_SOURCE_LABEL (encrypted)"
 	foreign_import_detect || return 1
+}
+
+# Installed firewall on a local disk --------------------------------------
+#
+# When OpenWrt replaces pfSense or OPNsense on the same machine, their
+# configuration and the MAC address of every port are read from the old
+# disk before anything is erased. GPT partitions of type freebsd-ufs and
+# freebsd-zfs on all local disks are read without mounting or importing
+# anything: UFS2 with grub-fstest (GRUB's read-only file system drivers in
+# user space) and ZFS with zdb (OpenZFS in user space, which opens the pool
+# read-only). The kernel also marks each partition read-only while it is
+# read. Copies go to a private RAM directory with the usual size limit.
+#
+# Found configurations: id|partition|kind|disk|product|version|hostname|
+# saved (epoch)|location
+
+foreign_disk_init() {
+	[ -z "$FOREIGN_DISK_DIR" ] || return 0
+	FOREIGN_DISK_DIR="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/owrt-foreign-disk.XXXXXX")" || {
+		FOREIGN_DISK_DIR=""
+		FOREIGN_ERROR="Could not create the private workspace for disk reading."
+		return 1
+	}
+	: > "$FOREIGN_DISK_DIR/partitions"
+	: > "$FOREIGN_DISK_DIR/found"
+}
+
+foreign_disk_cleanup() {
+	foreign_disk_restore_rw
+	case "$FOREIGN_DISK_DIR" in
+		"${TMPDIR:-/tmp}"/owrt-foreign-disk.*) rm -rf "$FOREIGN_DISK_DIR" ;;
+	esac
+	FOREIGN_DISK_DIR=""
+	FOREIGN_DISK_SCANNED=0
+}
+
+# partition|kind|disk|size|path to read (the partition, or an image in tests)
+foreign_disk_enumerate() {
+	: > "$FOREIGN_DISK_DIR/partitions"
+	if [ "${OWRT_IMPORT_TEST_MODE:-0}" = "1" ] && [ -n "${OWRT_FOREIGN_TEST_DISK_PARTITIONS:-}" ]; then
+		cp "$OWRT_FOREIGN_TEST_DISK_PARTITIONS" "$FOREIGN_DISK_DIR/partitions"
+		return
+	fi
+	for foreign_sys in /sys/class/block/*; do
+		[ -e "$foreign_sys/partition" ] || continue
+		foreign_part="$(basename "$foreign_sys")"
+		case "$foreign_part" in
+			loop*|ram*|zram*|dm-*|md*|sr*|nbd*) continue ;;
+		esac
+		[ -b "/dev/$foreign_part" ] || continue
+		foreign_type="$(lsblk -dno PARTTYPE "/dev/$foreign_part" 2>/dev/null | head -n 1 |
+			awk '{ gsub(/ /, ""); print tolower($0) }')"
+		case "$foreign_type" in
+			"$FOREIGN_GPT_UFS") foreign_kind=ufs ;;
+			"$FOREIGN_GPT_ZFS") foreign_kind=zfs ;;
+			*) continue ;;
+		esac
+		foreign_disk="$(lsblk -ndo PKNAME "/dev/$foreign_part" 2>/dev/null | head -n 1)"
+		foreign_psize="$(lsblk -bdno SIZE "/dev/$foreign_part" 2>/dev/null | head -n 1 | tr -d ' ')"
+		printf '/dev/%s|%s|/dev/%s|%s|/dev/%s\n' "$foreign_part" "$foreign_kind" "${foreign_disk:-unknown}" \
+			"${foreign_psize:-0}" "$foreign_part" >> "$FOREIGN_DISK_DIR/partitions"
+	done
+}
+
+foreign_disk_set_ro() {
+	foreign_disk_restore_rw
+	[ -b "$1" ] || return 0
+	command -v "$FOREIGN_BLOCKDEV" >/dev/null 2>&1 || return 0
+	[ "$("$FOREIGN_BLOCKDEV" --getro "$1" 2>/dev/null)" = "0" ] || return 0
+	"$FOREIGN_BLOCKDEV" --setro "$1" 2>/dev/null && FOREIGN_DISK_RESTORE_RW="$1"
+}
+
+foreign_disk_restore_rw() {
+	[ -n "$FOREIGN_DISK_RESTORE_RW" ] || return 0
+	"$FOREIGN_BLOCKDEV" --setrw "$FOREIGN_DISK_RESTORE_RW" 2>/dev/null || true
+	FOREIGN_DISK_RESTORE_RW=""
+}
+
+# Copy one file into DEST; at most FOREIGN_MAX_BYTES are accepted.
+# UFS: $1 = path to read, $2 = path inside the file system.
+foreign_disk_ufs_copy() {
+	rm -f "$3"
+	(umask 077; "$FOREIGN_GRUB_FSTEST" -n "$((FOREIGN_MAX_BYTES + 1))" "$1" cp "(loop0)/$2" "$3") \
+		>/dev/null 2>&1 || return 1
+	foreign_disk_check_copy "$3"
+}
+
+foreign_disk_ufs_list() {
+	"$FOREIGN_GRUB_FSTEST" "$1" ls "(loop0)/$2/" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) print $i }'
+}
+
+foreign_disk_check_copy() {
+	foreign_copy_size="$(stat -c '%s' "$1" 2>/dev/null || true)"
+	is_positive_integer "$foreign_copy_size" && [ "$foreign_copy_size" -le "$FOREIGN_MAX_BYTES" ] && return 0
+	rm -f "$1"
+	return 1
+}
+
+# ZFS: the pool is opened from a private directory that holds a link to the
+# partition. A pool that was not exported cleanly may need a rewind to its
+# last consistent state (-X), which zdb also does in memory only.
+foreign_disk_zfs_open() {
+	FOREIGN_ZDEV_DIR="$FOREIGN_DISK_DIR/zdev"
+	rm -rf "$FOREIGN_ZDEV_DIR"
+	(umask 077; mkdir "$FOREIGN_ZDEV_DIR") || return 1
+	ln -s "$1" "$FOREIGN_ZDEV_DIR/part" || return 1
+	FOREIGN_ZPOOL="$("$FOREIGN_ZDB" -l "$1" 2>/dev/null |
+		sed -n "s/^[[:space:]]*name: '\([A-Za-z0-9_.:-]*\)'[[:space:]]*$/\1/p" | head -n 1)"
+	[ -n "$FOREIGN_ZPOOL" ] || return 1
+	FOREIGN_ZDB_REWIND=""
+	"$FOREIGN_ZDB" -e -p "$FOREIGN_ZDEV_DIR" -d "$FOREIGN_ZPOOL" > "$FOREIGN_DISK_DIR/datasets.raw" 2>/dev/null ||
+		{
+			FOREIGN_ZDB_REWIND="-X"
+			"$FOREIGN_ZDB" -e -p "$FOREIGN_ZDEV_DIR" -X -d "$FOREIGN_ZPOOL" > "$FOREIGN_DISK_DIR/datasets.raw" 2>/dev/null
+		} || return 1
+	sed -n 's/^Dataset \([A-Za-z0-9_.:/-]*\) \[ZPL\].*/\1/p' "$FOREIGN_DISK_DIR/datasets.raw" |
+		head -n 256 > "$FOREIGN_DISK_DIR/datasets"
+	[ -s "$FOREIGN_DISK_DIR/datasets" ]
+}
+
+# $1 dataset, $2 path inside it, $3 destination
+foreign_disk_zfs_copy() {
+	grep -Fxq "$1" "$FOREIGN_DISK_DIR/datasets" || return 1
+	rm -f "$3"
+	# shellcheck disable=SC2086 # FOREIGN_ZDB_REWIND is empty or -X.
+	(umask 077; "$FOREIGN_ZDB" -e -p "$FOREIGN_ZDEV_DIR" $FOREIGN_ZDB_REWIND -r "$1" "$2" "$3") \
+		>/dev/null 2>&1 || return 1
+	foreign_disk_check_copy "$3"
+}
+
+# "epoch|file" for the ten newest config-EPOCH[.N].xml names, newest first.
+foreign_disk_history_names() {
+	LC_ALL=C sed -n 's/^\(config-\([0-9]\{9,11\}\)\(\.[0-9]\{1,6\}\)\{0,1\}\.xml\)$/\2|\1/p' |
+		sort -t'|' -n -r -k1,1 | head -n 10
+}
+
+# Copy a saved configuration (history entry) of found firewall $1 into $3.
+foreign_disk_read_history() {
+	foreign_rh_line="$(cat "$FOREIGN_DISK_DIR/source.$1" 2>/dev/null)"
+	foreign_rh_kind="${foreign_rh_line%%|*}"
+	foreign_rh_rest="${foreign_rh_line#*|}"
+	foreign_rh_path="${foreign_rh_rest%%|*}"
+	foreign_rh_rest="${foreign_rh_rest#*|}"
+	foreign_rh_ds="${foreign_rh_rest%%|*}"
+	foreign_rh_dir="${foreign_rh_rest#*|}"
+	grep -q "|$2\$" "$FOREIGN_DISK_DIR/history.$1" 2>/dev/null || return 1
+	foreign_disk_set_ro "$foreign_rh_path"
+	foreign_rh_status=0
+	case "$foreign_rh_kind" in
+		ufs) foreign_disk_ufs_copy "$foreign_rh_path" "$foreign_rh_dir/$2" "$3" || foreign_rh_status=1 ;;
+		zfs)
+			{ foreign_disk_zfs_open "$foreign_rh_path" &&
+				foreign_disk_zfs_copy "$foreign_rh_ds" "$foreign_rh_dir/$2" "$3"; } || foreign_rh_status=1
+			;;
+		*) foreign_rh_status=1 ;;
+	esac
+	foreign_disk_restore_rw
+	return "$foreign_rh_status"
+}
+
+# Seconds since the epoch from <revision><time> of a configuration.
+foreign_disk_config_time() {
+	awk '
+		/<revision>/ { inrev = 1 }
+		inrev && match($0, /<time>[0-9]+(\.[0-9]+)?<\/time>/) {
+			value = substr($0, RSTART + 6, RLENGTH - 13)
+			sub(/\..*/, "", value)
+			print value
+			exit
+		}
+		/<\/revision>/ { inrev = 0 }
+	' "$1" 2>/dev/null
+}
+
+# port|mac lines from FreeBSD "<port>: Ethernet address: <mac>" kernel
+# messages, as written to dmesg files ("[N] " prefix on OPNsense) and to the
+# system log (syslog prefix). Sources are read oldest first; the last line of
+# a port wins.
+foreign_disk_extract_macs() {
+	LC_ALL=C tr -d '\r' < "$1" |
+		LC_ALL=C sed -n 's/^\(.*[] >]\)\{0,1\}\([a-z][a-z0-9]\{0,14\}[0-9]\): Ethernet address: \([0-9A-Fa-f][0-9A-Fa-f]\(:[0-9A-Fa-f][0-9A-Fa-f]\)\{5\}\)[[:space:]]*$/\2|\3/p' |
+		awk '{ print tolower($0) }'
+}
+
+# Read one candidate partition. Writes config.N.xml and macs.N in the disk
+# workspace and prints the location of the configuration.
+foreign_disk_read_partition() {
+	foreign_rp_id="$1"
+	foreign_rp_kind="$2"
+	foreign_rp_path="$3"
+	foreign_rp_cfg="$FOREIGN_DISK_DIR/config.$foreign_rp_id.xml"
+	foreign_rp_log="$FOREIGN_DISK_DIR/bootlog.$foreign_rp_id"
+	foreign_rp_where=""
+	: > "$foreign_rp_log"
+	case "$foreign_rp_kind" in
+		ufs)
+			for foreign_rp_try in cf/conf/config.xml conf/config.xml; do
+				if foreign_disk_ufs_copy "$foreign_rp_path" "$foreign_rp_try" "$foreign_rp_cfg"; then
+					foreign_rp_where="/$foreign_rp_try"
+					break
+				fi
+			done
+			[ -n "$foreign_rp_where" ] || return 1
+			foreign_rp_dir="${foreign_rp_try%/config.xml}/backup"
+			printf 'ufs|%s||%s\n' "$foreign_rp_path" "$foreign_rp_dir" > "$FOREIGN_DISK_DIR/source.$foreign_rp_id"
+			foreign_disk_ufs_list "$foreign_rp_path" "$foreign_rp_dir" |
+				foreign_disk_history_names > "$FOREIGN_DISK_DIR/history.$foreign_rp_id"
+			for foreign_rp_try in var/log/dmesg.yesterday var/log/dmesg.today var/log/system.log \
+				var/log/system/latest.log var/log/dmesg.boot; do
+				if foreign_disk_ufs_copy "$foreign_rp_path" "$foreign_rp_try" "$foreign_rp_log.part"; then
+					cat "$foreign_rp_log.part" >> "$foreign_rp_log"
+				fi
+			done
+			;;
+		zfs)
+			foreign_disk_zfs_open "$foreign_rp_path" || return 1
+			foreign_rp_best=""
+			foreign_rp_best_time=-1
+			# Boot environments: pfSense keeps /cf in POOL/ROOT/<be>/cf,
+			# OPNsense keeps /conf in POOL/ROOT/<be>. The newest one wins.
+			while IFS= read -r foreign_rp_ds; do
+				case "$foreign_rp_ds" in
+					"$FOREIGN_ZPOOL"/ROOT/*/cf) set -- conf/config.xml ;;
+					"$FOREIGN_ZPOOL"/ROOT/*/*) continue ;;
+					"$FOREIGN_ZPOOL"/ROOT/*) set -- cf/conf/config.xml conf/config.xml ;;
+					"$FOREIGN_ZPOOL") set -- cf/conf/config.xml conf/config.xml ;;
+					*) continue ;;
+				esac
+				for foreign_rp_try in "$@"; do
+					foreign_disk_zfs_copy "$foreign_rp_ds" "$foreign_rp_try" "$foreign_rp_cfg.try" || continue
+					foreign_rp_time="$(foreign_disk_config_time "$foreign_rp_cfg.try")"
+					is_positive_integer "$foreign_rp_time" || foreign_rp_time=0
+					if [ "$foreign_rp_time" -gt "$foreign_rp_best_time" ]; then
+						mv "$foreign_rp_cfg.try" "$foreign_rp_cfg"
+						foreign_rp_best_time="$foreign_rp_time"
+						foreign_rp_best="$foreign_rp_ds:/$foreign_rp_try"
+					fi
+					break
+				done
+			done < "$FOREIGN_DISK_DIR/datasets"
+			rm -f "$foreign_rp_cfg.try"
+			[ -n "$foreign_rp_best" ] || return 1
+			foreign_rp_ds="${foreign_rp_best%%:/*}"
+			foreign_rp_dir="${foreign_rp_best#*:/}"
+			foreign_rp_dir="${foreign_rp_dir%/config.xml}/backup"
+			printf 'zfs|%s|%s|%s\n' "$foreign_rp_path" "$foreign_rp_ds" "$foreign_rp_dir" > "$FOREIGN_DISK_DIR/source.$foreign_rp_id"
+			# shellcheck disable=SC2086 # FOREIGN_ZDB_REWIND is empty or -X.
+			"$FOREIGN_ZDB" -e -p "$FOREIGN_ZDEV_DIR" $FOREIGN_ZDB_REWIND -vvvv -O "$foreign_rp_ds" "$foreign_rp_dir" 2>/dev/null |
+				sed -n 's/^[[:space:]]*\([^[:space:]]*\) = [0-9]* (type: Regular File)$/\1/p' |
+				foreign_disk_history_names > "$FOREIGN_DISK_DIR/history.$foreign_rp_id"
+			foreign_rp_where="ZFS pool $FOREIGN_ZPOOL, $foreign_rp_best"
+			[ -z "$FOREIGN_ZDB_REWIND" ] || foreign_rp_where="$foreign_rp_where (rewound to the last consistent state)"
+			for foreign_rp_try in \
+				"$FOREIGN_ZPOOL/var/log:dmesg.yesterday" "$FOREIGN_ZPOOL/var/log:dmesg.today" \
+				"$FOREIGN_ZPOOL/var/log:system.log" "$FOREIGN_ZPOOL/var/log:system/latest.log" \
+				"$FOREIGN_ZPOOL/var/log:dmesg.boot" "$FOREIGN_ZPOOL/var:log/dmesg.today" \
+				"$FOREIGN_ZPOOL/var:log/dmesg.boot"; do
+				if foreign_disk_zfs_copy "${foreign_rp_try%%:*}" "${foreign_rp_try#*:}" "$foreign_rp_log.part"; then
+					cat "$foreign_rp_log.part" >> "$foreign_rp_log"
+				fi
+			done
+			;;
+		*) return 1 ;;
+	esac
+	rm -f "$foreign_rp_log.part"
+	foreign_disk_extract_macs "$foreign_rp_log" > "$FOREIGN_DISK_DIR/macs.$foreign_rp_id"
+	rm -f "$foreign_rp_log"
+	printf '%s\n' "$foreign_rp_where"
+}
+
+foreign_disk_scan() {
+	[ "$FOREIGN_DISK_SCANNED" = "0" ] || return 0
+	foreign_disk_init || return 1
+	foreign_disk_enumerate
+	: > "$FOREIGN_DISK_DIR/found"
+	foreign_scan_n=0
+	while IFS='|' read -r foreign_sp_part foreign_sp_kind foreign_sp_disk foreign_sp_size foreign_sp_path; do
+		[ -n "$foreign_sp_part" ] || continue
+		foreign_scan_n=$((foreign_scan_n + 1))
+		[ "$foreign_scan_n" -le 16 ] || break
+		case "$foreign_sp_kind" in
+			ufs) command -v "$FOREIGN_GRUB_FSTEST" >/dev/null 2>&1 || continue ;;
+			zfs) command -v "$FOREIGN_ZDB" >/dev/null 2>&1 || continue ;;
+		esac
+		foreign_disk_set_ro "$foreign_sp_path"
+		foreign_sp_where="$(foreign_disk_read_partition "$foreign_scan_n" "$foreign_sp_kind" "$foreign_sp_path" < /dev/null || true)"
+		foreign_disk_restore_rw
+		[ -n "$foreign_sp_where" ] || continue
+		foreign_sp_detect="$(foreign_import_convert detect "$FOREIGN_DISK_DIR/config.$foreign_scan_n.xml" 2>/dev/null)" ||
+			continue
+		foreign_sp_time="$(foreign_disk_config_time "$FOREIGN_DISK_DIR/config.$foreign_scan_n.xml")"
+		printf '%s|%s|%s|%s|%s|%s\n' "$foreign_scan_n" "$foreign_sp_part" "$foreign_sp_kind" "$foreign_sp_disk" \
+			"$foreign_sp_detect|${foreign_sp_time:-0}" \
+			"$(printf '%s' "$foreign_sp_where" | tr '|' '/')" >> "$FOREIGN_DISK_DIR/found"
+		append_install_log "INFO: Foreign import: found $(printf '%s' "$foreign_sp_detect" | cut -d'|' -f1) on $foreign_sp_part ($foreign_sp_kind)"
+	done < "$FOREIGN_DISK_DIR/partitions"
+	FOREIGN_DISK_SCANNED=1
+}
+
+foreign_disk_found_count() {
+	if [ -n "$FOREIGN_DISK_DIR" ] && [ -s "$FOREIGN_DISK_DIR/found" ]; then
+		wc -l < "$FOREIGN_DISK_DIR/found" | tr -d ' '
+	else
+		printf '0\n'
+	fi
+}
+
+foreign_disk_format_time() {
+	if is_positive_integer "$1" && [ "$1" -gt 0 ]; then
+		date -u -d "@$1" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$1"
+	else
+		printf '%s' "unknown date"
+	fi
+}
+
+# One-line description of a found configuration.
+foreign_disk_describe() {
+	foreign_dd_line="$(awk -F'|' -v id="$1" '$1 == id' "$FOREIGN_DISK_DIR/found")"
+	[ -n "$foreign_dd_line" ] || return 1
+	foreign_dd_product="$(printf '%s' "$foreign_dd_line" | cut -d'|' -f5)"
+	case "$foreign_dd_product" in
+		pfsense) foreign_dd_product="pfSense" ;;
+		opnsense) foreign_dd_product="OPNsense" ;;
+	esac
+	printf '%s on %s (host %s, saved %s)' "$foreign_dd_product" \
+		"$(printf '%s' "$foreign_dd_line" | cut -d'|' -f4)" \
+		"$(printf '%s' "$foreign_dd_line" | cut -d'|' -f7)" \
+		"$(foreign_disk_format_time "$(printf '%s' "$foreign_dd_line" | cut -d'|' -f8)")"
+}
+
+# Select a found configuration: either an id or a device (partition or disk).
+foreign_disk_resolve() {
+	case "$1" in
+		''|auto)
+			[ "$(foreign_disk_found_count)" = "1" ] || return 1
+			cut -d'|' -f1 "$FOREIGN_DISK_DIR/found"
+			;;
+		*)
+			awk -F'|' -v d="$1" '$1 == d || $2 == d || $4 == d { print $1 }' "$FOREIGN_DISK_DIR/found" | head -n 2
+			;;
+	esac
+}
+
+# $1: found id; $2: optional saved configuration (history file name).
+foreign_disk_prepare() {
+	foreign_dp_id="$1"
+	foreign_dp_line="$(awk -F'|' -v id="$foreign_dp_id" '$1 == id' "$FOREIGN_DISK_DIR/found")"
+	[ -n "$foreign_dp_line" ] || {
+		FOREIGN_ERROR="The selected firewall disk entry disappeared."
+		return 1
+	}
+	foreign_dp_file="$FOREIGN_DISK_DIR/config.$foreign_dp_id.xml"
+	if [ -n "${2:-}" ]; then
+		foreign_dp_file="$FOREIGN_DISK_DIR/history.xml"
+		foreign_disk_read_history "$foreign_dp_id" "$2" "$foreign_dp_file" || {
+			FOREIGN_ERROR="The saved configuration $2 could not be read."
+			return 1
+		}
+	fi
+	foreign_import_copy_to_ram "$foreign_dp_file" || return 1
+	rm -f "$FOREIGN_DISK_DIR/history.xml"
+	if [ -s "$FOREIGN_DISK_DIR/macs.$foreign_dp_id" ]; then
+		(umask 077; cp "$FOREIGN_DISK_DIR/macs.$foreign_dp_id" "$FOREIGN_WORKDIR/source-macs.txt")
+	fi
+	FOREIGN_SOURCE_LABEL="$(printf '%s' "$foreign_dp_line" | cut -d'|' -f2) :: $(printf '%s' "$foreign_dp_line" | cut -d'|' -f9)"
+	[ -z "${2:-}" ] || FOREIGN_SOURCE_LABEL="$FOREIGN_SOURCE_LABEL, saved configuration $2"
+	foreign_import_detect || return 1
+	append_install_log "INFO: Foreign import: using the configuration from $FOREIGN_SOURCE_LABEL ($(grep -c . "$FOREIGN_WORKDIR/source-macs.txt" 2>/dev/null || printf 0) port MAC addresses from the boot log)"
+	autostart_serial_marker "OWRT_INSTALLER_FOREIGN_DISK=$(printf '%s' "$foreign_dp_line" | cut -d'|' -f5):$(printf '%s' "$foreign_dp_line" | cut -d'|' -f2)"
+}
+
+# Interactive choice between the current and a saved configuration. Sets
+# FOREIGN_DISK_HISTORY_CHOICE (empty = current); returns 2 for back.
+foreign_disk_choose_history() {
+	FOREIGN_DISK_HISTORY_CHOICE=""
+	[ -s "$FOREIGN_DISK_DIR/history.$1" ] || return 0
+	menu_reset
+	menu_add "current" "Current configuration (saved $(foreign_disk_format_time \
+		"$(awk -F'|' -v id="$1" '$1 == id { print $8 }' "$FOREIGN_DISK_DIR/found")"))"
+	while IFS='|' read -r foreign_hc_time foreign_hc_name; do
+		menu_add "file:$foreign_hc_name" "Saved configuration from $(foreign_disk_format_time "$foreign_hc_time")"
+	done < "$FOREIGN_DISK_DIR/history.$1"
+	menu_add "__back" "Back"
+	menu_note "The firewall keeps earlier versions of its configuration. Import the current one unless a later change should be left out."
+	select_from_menu "Configuration version" "configuration"
+	case "$SELECTED_VALUE" in
+		__back) return 2 ;;
+		file:*) FOREIGN_DISK_HISTORY_CHOICE="${SELECTED_VALUE#file:}" ;;
+	esac
+	return 0
 }
 
 # Mapping review ------------------------------------------------------------
 
 foreign_import_level_label() {
 	case "$1" in
+		exact) printf '%s' "exact - MAC address from the old system's boot log" ;;
 		inferred) printf '%s' "inferred - same driver family and PCI order" ;;
 		manual) printf '%s' "selected" ;;
 		excluded) printf '%s' "excluded" ;;
@@ -412,6 +1063,54 @@ foreign_import_choose_nic() {
 	esac
 }
 
+foreign_import_dhcp_label() {
+	case "$FOREIGN_DHCP_BACKEND:$FOREIGN_LUCI_KEA" in
+		kea:yes) printf '%s' "Kea with luci-app-kea (as in the source)" ;;
+		kea:*) printf '%s' "Kea without luci-app-kea" ;;
+		*) printf '%s' "dnsmasq instead of Kea" ;;
+	esac
+}
+
+foreign_import_dns_label() {
+	case "$FOREIGN_DNS_BACKEND" in
+		unbound) printf '%s' "Unbound (as in the source)" ;;
+		*) printf '%s' "dnsmasq instead of Unbound" ;;
+	esac
+}
+
+foreign_import_choose_dhcp() {
+	menu_reset
+	menu_add "kea:yes" "Kea with luci-app-kea (as in the source)"
+	menu_add "kea:no" "Kea without luci-app-kea"
+	menu_add "dnsmasq:" "dnsmasq (OpenWrt default; one pool per interface)"
+	menu_add "__back" "Back"
+	menu_note "The source served DHCP with Kea. Kea keeps every pool, option, and reservation; dnsmasq is OpenWrt's default and also puts DHCP client names into local DNS."
+	select_from_menu "DHCP server" "DHCP server"
+	case "$SELECTED_VALUE" in
+		__back) return 0 ;;
+		kea:*)
+			FOREIGN_DHCP_CHOICE="kea"
+			FOREIGN_LUCI_KEA_CHOICE="${SELECTED_VALUE#kea:}"
+			;;
+		dnsmasq:)
+			FOREIGN_DHCP_CHOICE="dnsmasq"
+			FOREIGN_LUCI_KEA_CHOICE=""
+			;;
+	esac
+}
+
+foreign_import_choose_dns() {
+	menu_reset
+	menu_add "unbound" "Unbound (as in the source): recursion, DNSSEC, forward zones"
+	menu_add "dnsmasq" "dnsmasq (OpenWrt default): forwards to upstream servers"
+	menu_add "__back" "Back"
+	menu_note "The source resolved DNS with Unbound. Unbound keeps recursion, DNSSEC validation, and DNS over TLS forwarding; dnsmasq is OpenWrt's default forwarder."
+	select_from_menu "DNS server" "DNS server"
+	case "$SELECTED_VALUE" in
+		unbound|dnsmasq) FOREIGN_DNS_CHOICE="$SELECTED_VALUE" ;;
+	esac
+}
+
 foreign_import_review_mapping() {
 	while :; do
 		foreign_import_analyze || return 1
@@ -430,12 +1129,20 @@ foreign_import_review_mapping() {
 		if [ "$FOREIGN_PORTS_UNRESOLVED" = "0" ]; then
 			menu_add "continue" "Continue with this mapping"
 		fi
+		if [ "$FOREIGN_DHCP_SOURCE" = "kea" ]; then
+			menu_add "dhcp" "DHCP server: $(foreign_import_dhcp_label)"
+		fi
+		if [ "$FOREIGN_DNS_SOURCE" = "unbound" ]; then
+			menu_add "dns" "DNS server: $(foreign_import_dns_label)"
+		fi
 		menu_add "report" "View conversion report ($FOREIGN_CONVERTED converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped)"
 		menu_add "__back" "Back"
 		if [ "$FOREIGN_PORTS_UNRESOLVED" != "0" ]; then
 			menu_warning "Some source ports are not mapped. Select each port to choose its network device, or exclude it."
-		elif [ "$FOREIGN_MAPPING_LEVEL" = "inferred" ]; then
+		elif grep -q '^[^|]*|[^|]*|[^|]*|[^|]*|[^|]*|inferred|' "$FOREIGN_WORKDIR/out/mapping.txt"; then
 			menu_warning "Mapping was inferred from driver family and PCI order. Verify the cabling before continuing; select a port to change it."
+		elif [ "$FOREIGN_MAPPING_LEVEL" = "exact" ]; then
+			menu_note "Every port was matched by the MAC address that the old system recorded at boot. Select a port to change it."
 		else
 			menu_note "Review the mapping; select a port to change it."
 		fi
@@ -443,6 +1150,8 @@ foreign_import_review_mapping() {
 		case "$SELECTED_VALUE" in
 			continue) return 0 ;;
 			report) foreign_import_show_report ;;
+			dhcp) foreign_import_choose_dhcp ;;
+			dns) foreign_import_choose_dns ;;
 			__back) return 2 ;;
 			port:*)
 				foreign_port="${SELECTED_VALUE#port:}"
@@ -460,7 +1169,11 @@ foreign_import_ready_notice() {
 # Requested (non-interactive) import ---------------------------------------
 
 foreign_import_prepare_requested() {
-	foreign_import_prepare_file "$FOREIGN_SOURCE_REQUEST" || return 1
+	if [ -n "${FOREIGN_DISK_REQUEST:-}" ]; then
+		foreign_import_prepare_requested_disk || return 1
+	else
+		foreign_import_prepare_file "$FOREIGN_SOURCE_REQUEST" || return 1
+	fi
 	while IFS= read -r foreign_map_line; do
 		[ -n "$foreign_map_line" ] || continue
 		foreign_import_set_map "${foreign_map_line%%=*}" "${foreign_map_line#*=}"
@@ -474,11 +1187,43 @@ foreign_import_prepare_requested() {
 		FOREIGN_ERROR="Unmapped source ports: $(awk -F'|' '$6 == "unresolved" { printf "%s ", $1 }' "$FOREIGN_WORKDIR/out/mapping.txt")- use --nic-map PORT=MAC or PORT=none"
 		return 1
 	fi
-	if [ "$FOREIGN_MAPPING_LEVEL" = "inferred" ] && [ "$FOREIGN_ACCEPT_INFERRED" != "1" ]; then
-		FOREIGN_ERROR="Inferred mapping needs --accept-inferred-mapping or --nic-map for every port: $(awk -F'|' '$6 == "inferred" { printf "%s=%s ", $1, $4 }' "$FOREIGN_WORKDIR/out/mapping.txt")"
+	foreign_inferred_ports="$(awk -F'|' '$6 == "inferred" { printf "%s=%s ", $1, $4 }' "$FOREIGN_WORKDIR/out/mapping.txt")"
+	if [ -n "$foreign_inferred_ports" ] && [ "$FOREIGN_ACCEPT_INFERRED" != "1" ]; then
+		FOREIGN_ERROR="Inferred mapping needs --accept-inferred-mapping or --nic-map for every port: $foreign_inferred_ports"
 		return 1
 	fi
 	return 0
+}
+
+foreign_import_prepare_requested_disk() {
+	FOREIGN_ERROR=""
+	foreign_import_converter_ready || {
+		FOREIGN_ERROR="The configuration converter (ucode) is not available in this installer."
+		return 1
+	}
+	foreign_disk_scan || return 1
+	if [ "$(foreign_disk_found_count)" = "0" ]; then
+		FOREIGN_ERROR="No installed pfSense or OPNsense configuration was found on the local disks."
+		return 1
+	fi
+	foreign_rd_ids="$(foreign_disk_resolve "$FOREIGN_DISK_REQUEST")"
+	case "$(printf '%s' "$foreign_rd_ids" | grep -c .)" in
+		1) ;;
+		0)
+			if [ "$FOREIGN_DISK_REQUEST" = "auto" ]; then
+				FOREIGN_ERROR="Several installed firewalls were found; name one with --import-foreign-disk DEVICE: $(cut -d'|' -f2 "$FOREIGN_DISK_DIR/found" | tr '\n' ' ')"
+			else
+				FOREIGN_ERROR="No pfSense or OPNsense configuration was found on $FOREIGN_DISK_REQUEST. Found: $(cut -d'|' -f2 "$FOREIGN_DISK_DIR/found" | tr '\n' ' ')"
+			fi
+			return 1
+			;;
+		*)
+			FOREIGN_ERROR="$FOREIGN_DISK_REQUEST holds several firewall configurations; name the partition: $(cut -d'|' -f2 "$FOREIGN_DISK_DIR/found" | tr '\n' ' ')"
+			return 1
+			;;
+	esac
+	foreign_import_init_workspace || return 1
+	foreign_disk_prepare "$foreign_rd_ids"
 }
 
 # Review and installation ---------------------------------------------------
@@ -501,6 +1246,12 @@ foreign_import_summary_lines() {
 		printf 'Interface %s (%s): %s %s via %s%s\n' "$foreign_key" "$foreign_descr" "$foreign_proto" \
 			"$foreign_address" "${foreign_port:-?}" "$foreign_kind"
 	done < "$FOREIGN_WORKDIR/out/interfaces.txt"
+	if [ "$FOREIGN_DHCP_SOURCE" = "kea" ]; then
+		printf 'DHCP server: %s\n' "$(foreign_import_dhcp_label)"
+	fi
+	if [ "$FOREIGN_DNS_SOURCE" = "unbound" ]; then
+		printf 'DNS server: %s\n' "$(foreign_import_dns_label)"
+	fi
 	printf 'Conversion: %s converted, %s approximated, %s skipped; applied on first boot\n' \
 		"$FOREIGN_CONVERTED" "$FOREIGN_APPROXIMATED" "$FOREIGN_SKIPPED"
 	if [ "${FOREIGN_PACKAGES_REQUIRED:-0}" -gt 0 ]; then
@@ -513,26 +1264,53 @@ foreign_import_summary_lines() {
 }
 
 # Install the OpenWrt packages that the converted configuration needs from
-# the offline bundle. apk verifies the bundled feed indexes with the OpenWrt
-# release key of the installed system. A failure never stops the
-# installation: missing packages are recorded and reported, and the imported
-# settings take effect once they are installed.
+# the offline bundle. Official packages, including the dependencies of the
+# external ones, come from the bundled feed indexes, which apk verifies with
+# the OpenWrt release key of the installed system. External packages (built
+# by the project or pinned releases from outside the feeds) are installed
+# only after their SHA-256 matches the bundle manifest. A failure never stops
+# the installation: missing packages are recorded and reported, and the
+# imported settings take effect once they are installed.
 foreign_import_install_packages() {
 	foreign_root="$1"
 	foreign_state="$foreign_root/etc/owrt-installer/foreign"
 	foreign_wanted=""
+	foreign_ext_wanted=""
 	foreign_installed=""
 	foreign_pending=""
+	foreign_ext_manifest="$FOREIGN_BUNDLE_DIR/external/manifest.txt"
 
 	[ -s "$FOREIGN_WORKDIR/out/packages.txt" ] || return 0
 	while IFS='|' read -r foreign_kind foreign_pkg; do
-		[ "$foreign_kind" = "required" ] || continue
 		case "$foreign_pkg" in
 			""|*[!A-Za-z0-9._+-]*|-*) continue ;;
 		esac
-		foreign_wanted="$foreign_wanted $foreign_pkg"
+		case "$foreign_kind" in
+			required) foreign_wanted="$foreign_wanted $foreign_pkg" ;;
+			external) foreign_ext_wanted="$foreign_ext_wanted $foreign_pkg" ;;
+		esac
 	done < "$FOREIGN_WORKDIR/out/packages.txt"
-	[ -n "$foreign_wanted" ] || return 0
+	[ -n "$foreign_wanted$foreign_ext_wanted" ] || return 0
+
+	# Official dependencies of the wanted external packages.
+	foreign_ext_files=""
+	for foreign_pkg in $foreign_ext_wanted; do
+		foreign_line="$(awk -F'|' -v n="$foreign_pkg" '$1 == n { print; exit }' "$foreign_ext_manifest" 2>/dev/null)"
+		if [ -z "$foreign_line" ]; then
+			foreign_pending="$foreign_pending $foreign_pkg"
+			continue
+		fi
+		foreign_ext_deps="$(printf '%s\n' "$foreign_line" | cut -d'|' -f4)"
+		for foreign_dep in $foreign_ext_deps; do
+			case "$foreign_dep" in
+				""|*[!A-Za-z0-9._+-]*|-*) continue ;;
+			esac
+			case " $foreign_wanted " in
+				*" $foreign_dep "*) ;;
+				*) foreign_wanted="$foreign_wanted $foreign_dep" ;;
+			esac
+		done
+	done
 
 	set --
 	for foreign_adb in "$FOREIGN_BUNDLE_DIR"/*/packages.adb; do
@@ -551,9 +1329,11 @@ foreign_import_install_packages() {
 			"$@" --network=no --cache=no --preserve-env --force-no-chroot add $foreign_add_pkgs
 	}
 
-	if [ "$#" -eq 0 ]; then
-		foreign_pending="$foreign_wanted"
-		log "The offline package bundle is missing; imported features need packages:$foreign_pending"
+	if [ -z "$foreign_wanted" ]; then
+		:
+	elif [ "$#" -eq 0 ]; then
+		foreign_pending="$foreign_pending$foreign_wanted"
+		log "The offline package bundle is missing; imported features need packages:$foreign_wanted"
 	elif foreign_apk_add "$foreign_wanted" "$@" >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
 		foreign_installed="$foreign_wanted"
 	else
@@ -565,6 +1345,36 @@ foreign_import_install_packages() {
 				foreign_pending="$foreign_pending $foreign_pkg"
 			fi
 		done
+	fi
+
+	# External packages: checksum first, then one unsigned transaction
+	# without any repository, so nothing else is installed unverified.
+	foreign_ext_ok=""
+	for foreign_pkg in $foreign_ext_wanted; do
+		foreign_line="$(awk -F'|' -v n="$foreign_pkg" '$1 == n { print; exit }' "$foreign_ext_manifest" 2>/dev/null)"
+		[ -n "$foreign_line" ] || continue
+		foreign_file="$(printf '%s\n' "$foreign_line" | cut -d'|' -f2)"
+		foreign_sum="$(printf '%s\n' "$foreign_line" | cut -d'|' -f3)"
+		case "$foreign_file" in
+			""|*/*|*[!A-Za-z0-9._+-]*) foreign_pending="$foreign_pending $foreign_pkg"; continue ;;
+		esac
+		foreign_path="$FOREIGN_BUNDLE_DIR/external/$foreign_file"
+		if [ -s "$foreign_path" ] &&
+			[ "$(sha256sum "$foreign_path" 2>/dev/null | awk '{ print $1 }')" = "$foreign_sum" ]; then
+			foreign_ext_files="$foreign_ext_files $foreign_path"
+			foreign_ext_ok="$foreign_ext_ok $foreign_pkg"
+		else
+			log "External package $foreign_pkg failed its checksum and is not installed"
+			foreign_pending="$foreign_pending $foreign_pkg"
+		fi
+	done
+	if [ -n "$foreign_ext_files" ]; then
+		# shellcheck disable=SC2086
+		if foreign_apk_add "$foreign_ext_files" --allow-untrusted >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+			foreign_installed="$foreign_installed$foreign_ext_ok"
+		else
+			foreign_pending="$foreign_pending$foreign_ext_ok"
+		fi
 	fi
 
 	: > "$foreign_state/packages-installed.txt"
@@ -584,6 +1394,7 @@ foreign_import_install_packages() {
 		if [ -n "$foreign_pending" ]; then
 			printf '  NOT installed:%s\n' "$foreign_pending"
 			printf '  Install them after first boot with: apk update && apk add%s\n' "$foreign_pending"
+			printf '  (packages from outside the OpenWrt feeds are listed in the report with their source)\n'
 		fi
 	} >> "$foreign_state/report.txt"
 
