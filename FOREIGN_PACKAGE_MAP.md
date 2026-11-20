@@ -21,7 +21,7 @@ Status values:
   only reported.
 
 Only the packages needed by converted settings are installed. The installer
-image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`.
+image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`.
 The bundle consists of the official signed feed indexes and package files of
 the embedded OpenWrt release (`scripts/build-foreign-bundle.sh`), so apk
 verifies them with the OpenWrt release key of the installed system.
@@ -34,7 +34,9 @@ automatically.
 
 | Package | Repository | Release | Asset | Maturity |
 | --- | --- | --- | --- | --- |
-| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.7.0 | `luci-app-kea-0.7.0-r1.apk` | alpha |
+| `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta | `mwan3-3.7_beta2-r1.apk` | beta |
+| `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta | `luci-app-mwan3-26.999.3.7_beta2-r1.apk` | beta |
+| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.8.0 | `luci-app-kea-0.8.0-r1.apk` | alpha |
 | `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc |
 | `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc |
 | `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release |
@@ -49,17 +51,17 @@ Features that both products configure without an add-on package.
 | --- | --- | --- | --- |
 | OpenVPN servers and clients | settings converted | `openvpn-openssl`, `luci-app-openvpn` |  |
 | WireGuard | settings converted | `wireguard-tools`, `kmod-wireguard`, `luci-proto-wireguard` |  |
-| IPsec | package recommended | `strongswan-default`, `luci-app-strongswan-swanctl` | Tunnels are not converted; install strongSwan for manual configuration. |
+| IPsec | settings converted | `strongswan-swanctl`, `strongswan-charon`, `strongswan-mod-openssl`, `strongswan-mod-kernel-netlink`, `strongswan-mod-socket-default`, `strongswan-mod-random`, `strongswan-mod-updown`, `kmod-crypto-sha256`, `kmod-crypto-sha512`, `kmod-crypto-gcm`, `kmod-crypto-seqiv`, `kmod-crypto-chacha20poly1305`, `luci-app-strongswan-swanctl` | Site-to-site tunnels with pre-shared keys become strongswan-swanctl remotes and tunnels with a firewall zone for the remote subnets; mobile clients, certificates, and route-based tunnels are reported. |
 | Dynamic DNS | settings converted | `ddns-scripts`, `ddns-scripts-services`, `luci-app-ddns` |  |
 | UPnP and NAT-PMP | settings converted | `miniupnpd-nftables`, `luci-app-upnp` |  |
-| SNMP daemon | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| SNMP daemon | settings converted | `snmpd-nossl`, `luci-app-snmpd` | Read-only community, location, contact, and bind address become snmpd settings. |
 | LAGG interfaces | settings converted | `kmod-bonding` |  |
-| Traffic shaper and limiters | package recommended | `sqm-scripts`, `luci-app-sqm`, `kmod-sched-cake`, `cake-autorate-rs` (external), `luci-app-cake-autorate-rs` (external) | Queues and limiters are not converted; configure SQM (CAKE) and optionally cake-autorate-rs. |
-| Gateway groups | package recommended | `mwan3`, `luci-app-mwan3` | Failover and load balancing are not converted; configure mwan3. |
+| Traffic shaper and limiters | settings converted | `sqm-scripts`, `luci-app-sqm`, `kmod-sched-cake` | Uplink bandwidth limits become an SQM CAKE queue on the uplink; queues, classes, and per-host limiters are reported; cake-autorate-rs is recommended for variable links. |
+| Gateway groups | settings converted | `mwan3` (external), `luci-app-mwan3` (external) | Gateway groups, monitoring, the default gateway group, and rules with a gateway become mwan3 interfaces, members, policies, and rules; IPv6 groups are reported. |
 | CARP / high availability | package recommended | `keepalived`, `luci-app-keepalived` |  |
-| Kea DHCP | package recommended | `kea-dhcp4`, `kea-dhcp6`, `kea-ctrl`, `kea-uci`, `luci-app-kea` (external) | Kea subnets are not converted (legacy ISC and dnsmasq pools are); Kea and luci-app-kea are available for manual migration. |
+| Kea DHCP | settings converted | `kea-dhcp4`, `kea-dhcp6`, `kea-uci`, `kea-lfc` | Kea DHCPv4 subnets, pools, options, and reservations stay on Kea (or move to dnsmasq on request); DHCPv6 subnets are reported. |
 | Captive portal | no equivalent |  | Consider opennds or nodogsplash; settings are not converted. |
-| Wake-on-LAN entries | package recommended | `etherwake`, `luci-app-wol` |  |
+| Wake-on-LAN entries | settings converted | `etherwake`, `luci-app-wol` | Entries become etherwake targets for LuCI Wake on LAN. |
 
 ## pfSense CE 2.7.2 packages
 
@@ -69,7 +71,7 @@ Features that both products configure without an add-on package.
 | `apcupsd` | package recommended | `apcupsd` |  |
 | `arping` | package recommended | `iputils-arping` |  |
 | `arpwatch` | package recommended | `addrwatch` |  |
-| `Avahi` | package recommended | `avahi-nodbus-daemon` |  |
+| `Avahi` | settings converted | `avahi-nodbus-daemon` | Reflection becomes the Avahi reflector on the same interfaces. |
 | `Backup` | built in |  | Use sysupgrade -b or the LuCI backup page. |
 | `bandwidthd` | package recommended | `nlbwmon`, `luci-app-nlbwmon` |  |
 | `bind` | package recommended | `bind-server` |  |
@@ -86,10 +88,10 @@ Features that both products configure without an add-on package.
 | `LADVD` | package recommended | `lldpd`, `luci-app-lldpd` |  |
 | `LCDproc` | package recommended | `lcdproc-server` |  |
 | `Lightsquid` | no equivalent |  |  |
-| `lldpd` | package recommended | `lldpd`, `luci-app-lldpd` |  |
+| `lldpd` | settings converted | `lldpd`, `luci-app-lldpd` | Interfaces and protocols become lldpd settings. |
 | `mailreport` | no equivalent |  |  |
 | `mtr-nox11` | package recommended | `mtr-nojson` |  |
-| `net-snmp` | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| `net-snmp` | settings converted | `snmpd-nossl`, `luci-app-snmpd` | Read-only community, location, contact, and bind address become snmpd settings. |
 | `Netgate_Firmware_Upgrade` | no equivalent |  |  |
 | `nmap` | package recommended | `nmap` |  |
 | `node_exporter` | package recommended | `prometheus-node-exporter-lua` |  |
@@ -177,12 +179,12 @@ Features that both products configure without an add-on package.
 | `os-iperf` | package recommended | `iperf3` |  |
 | `os-isc-dhcp` | built in |  | DHCP pools and leases are converted to dnsmasq. |
 | `os-lcdproc-sdeclcd` | package recommended | `lcdproc-server` |  |
-| `os-lldpd` | package recommended | `lldpd`, `luci-app-lldpd` |  |
+| `os-lldpd` | settings converted | `lldpd`, `luci-app-lldpd` | Interfaces and protocols become lldpd settings. |
 | `os-maltrail` | no equivalent |  |  |
-| `os-mdns-repeater` | package recommended | `avahi-nodbus-daemon` |  |
+| `os-mdns-repeater` | settings converted | `avahi-nodbus-daemon` | Reflection becomes the Avahi reflector on the same interfaces. |
 | `os-munin-node` | no equivalent |  |  |
 | `os-ndp-proxy-go` | package recommended | `ndppd` |  |
-| `os-net-snmp` | package recommended | `snmpd-nossl`, `luci-app-snmpd` |  |
+| `os-net-snmp` | settings converted | `snmpd-nossl`, `luci-app-snmpd` | Read-only community, location, contact, and bind address become snmpd settings. |
 | `os-netbird` | package recommended | `netbird` |  |
 | `os-netdata` | package recommended | `netdata` |  |
 | `os-netflector` | no equivalent |  |  |
@@ -211,7 +213,7 @@ Features that both products configure without an add-on package.
 | `os-smart` | package recommended | `smartmontools` |  |
 | `os-squid` | package recommended | `squid`, `luci-app-squid` |  |
 | `os-sslh` | package recommended | `sslh` |  |
-| `os-strongswan-legacy` | package recommended | `strongswan-default`, `luci-app-strongswan-swanctl` |  |
+| `os-strongswan-legacy` | package recommended | `strongswan-swanctl`, `strongswan-charon`, `strongswan-mod-openssl`, `strongswan-mod-kernel-netlink`, `strongswan-mod-socket-default`, `strongswan-mod-random`, `strongswan-mod-updown`, `kmod-crypto-sha256`, `kmod-crypto-sha512`, `kmod-crypto-gcm`, `kmod-crypto-seqiv`, `kmod-crypto-chacha20poly1305`, `luci-app-strongswan-swanctl` |  |
 | `os-stunnel` | package recommended | `stunnel` |  |
 | `os-sunnyvalley` | no equivalent |  |  |
 | `os-tailscale` | package recommended | `tailscale`, `luci-app-tailscale-community` | Log in again; node keys are not migrated. |
@@ -234,7 +236,7 @@ Features that both products configure without an add-on package.
 | `os-vnstat` | package recommended | `vnstat2`, `luci-app-vnstat2` |  |
 | `os-wazuh-agent` | no equivalent |  |  |
 | `os-web-proxy-sso` | no equivalent |  |  |
-| `os-wol` | package recommended | `etherwake`, `luci-app-wol` |  |
+| `os-wol` | settings converted | `etherwake`, `luci-app-wol` | Entries become etherwake targets for LuCI Wake on LAN. |
 | `os-xen` | built in |  | Xen guest drivers are part of the x86 kernel. |
 | `os-zabbix6-agent` | package recommended | `zabbix-agentd` |  |
 | `os-zabbix6-proxy` | package recommended | `zabbix-proxy` |  |

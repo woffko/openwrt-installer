@@ -240,61 +240,103 @@ Use `--config-import-policy full` only for a trusted complete backup. Use
 
 ### Import pfSense or OPNsense configuration
 
-Choose **Import pfSense/OPNsense configuration from USB** to migrate a firewall
-to OpenWrt. Export an unencrypted `config.xml` from the pfSense or OPNsense web
-interface (Diagnostics/System > Backup) to a FAT32, exFAT, NTFS, or ext4 USB
-stick. The installer lists files whose content starts like a pfSense or
-OPNsense configuration, copies the selected file into private RAM, unmounts
-the USB media, and converts it with a ucode parser that rejects DTD and entity
-declarations, unknown entities, and oversized or deeply nested documents.
+The installer converts a pfSense or OPNsense configuration to OpenWrt and
+applies it on first boot. There are two sources:
 
-Interface names such as `igb0` or `em1` are FreeBSD names and do not exist on
-Linux. When the installer runs on the same hardware, each source port is
-mapped to a Linux network device by driver family (`igb` -> `igb`, `em` ->
-`e1000`/`e1000e`, `vtnet` -> `virtio_net`, and others) and depth-first PCI
-order, which is how FreeBSD numbers its interfaces. The mapping screen shows
-every source port, its roles, the proposed device, MAC address, link state,
-and whether the choice was inferred or selected. Any port can be changed,
-identified by plugging or unplugging its cable, or excluded. Installation
-cannot continue while a port is unmapped.
+- **The old firewall's own disk.** When OpenWrt replaces pfSense or OPNsense
+  on the same machine, the installer finds the installed firewall on the
+  local disks after the target disk is selected and offers
+  **Import pfSense ... on /dev/sdX (host NAME, saved DATE)** as the first
+  installation type. GPT partitions of type `freebsd-ufs` and `freebsd-zfs`
+  are read in user space without mounting or importing anything: UFS2 with
+  `grub-fstest` (GRUB's read-only file system drivers) and ZFS with OpenZFS
+  `zdb` (read-only, with a rewind to the last consistent state when the pool
+  was not shut down cleanly). The partition is also marked read-only in the
+  kernel while it is read. The newest boot environment wins. GELI and ZFS
+  native encryption are not supported. Because the old system logged the
+  MAC address of every port at boot (`dmesg.boot`, `dmesg.today`, the system
+  log), ports are mapped **exactly** by MAC address.
+- **A USB stick.** Choose **Import pfSense/OPNsense configuration from USB**.
+  The hybrid ISO and the raw image carry a small FAT32 partition labeled
+  `OWRT_CONFIG` that Windows, macOS, and Linux show after the image is
+  written with `dd`, balenaEtcher, or Rufus in DD mode: copy the backup into
+  its `foreign-config/` folder; files there are listed first. Any FAT32,
+  exFAT, NTFS, or ext4 stick works too, as do Ventoy (file next to the ISO)
+  and Rufus in ISO mode.
+
+Unencrypted and encrypted backups are accepted (pfSense: Diagnostics > Backup
+& Restore; OPNsense: System > Configuration > Backups). An encrypted backup
+asks for its password (hidden input, five attempts); it is decrypted with
+`openssl` in the private RAM workspace using the parameters the product
+wrote (OPNsense header lines; pfSense PBKDF2 500000, 10000, or legacy MD5).
+The password never appears on a command line, in a log, or on disk.
+
+The file is copied into private RAM and converted with a ucode parser that
+rejects DTD and entity declarations, unknown entities, and oversized or deeply
+nested documents. Without a boot log, source ports such as `igb0` are mapped
+by driver family (`igb` -> `igb`, `em` -> `e1000`/`e1000e`, `vtnet` ->
+`virtio_net`, and others) and depth-first PCI order, which is how FreeBSD
+numbers its interfaces. The mapping screen shows every port, its roles, the
+proposed device, MAC address, link state, and whether the choice is exact,
+inferred, or selected. Any port can be changed, identified by plugging or
+unplugging its cable, or excluded; installation cannot continue while a port
+is unmapped.
 
 Converted on first boot:
 
-- WAN/LAN/OPT interfaces with static IPv4, DHCP, PPPoE, DHCPv6, tracked IPv6
-  prefixes, static IPv6, MTU, and MAC overrides;
-- 802.1Q VLANs, LAGG (as Linux bonding: failover, LACP, load balance, round
-  robin), bridges, gateways, and static routes;
-- hostname, domain, time zone, DNS servers, and NTP servers;
-- DHCP pools, static DHCP leases, DNS host overrides, and domain overrides;
+- interfaces with static IPv4, DHCP, PPPoE, DHCPv6, tracked IPv6 prefixes,
+  static IPv6, MTU, and MAC overrides; VLANs, LAGG (as bonding), bridges,
+  gateways, and static routes; virtual IPs (IP alias, CARP and proxy ARP as
+  plain addresses, aliases on dynamic uplinks as alias interfaces);
+- hostname, domain, time zone, DNS and NTP servers;
+- DHCP and DNS (see below), static DHCP leases, DNS host and domain
+  overrides;
 - firewall: one fw4 zone per interface, host/network aliases as fw4 ipsets,
-  port aliases expanded in rules, filter rules in source order (a rule
-  becomes a forward rule and, when it can match the router itself, an input
-  rule), floating quick rules, the anti-lockout rule, "block private
-  networks", default deny, IPv4 port forwards, hybrid/manual outbound NAT
-  (masquerade, SNAT, no-NAT), and 1:1 NAT; NAT reflection follows the source;
-- WireGuard tunnels and peers, OpenVPN servers and clients in TLS mode with
-  their CA, certificate, key, and tls-auth/tls-crypt key;
-- Dynamic DNS (ddns-scripts) and UPnP/NAT-PMP (miniupnpd);
+  port aliases expanded in rules, filter rules in source order, floating quick
+  rules, the anti-lockout rule, "block private networks", default deny, IPv4
+  port forwards, hybrid/manual outbound NAT, and 1:1 NAT; NAT reflection
+  follows the source;
+- multi-WAN: gateway monitoring, gateway groups (tiers and weights), the
+  default gateway group or OPNsense default gateway switching, and rules with
+  a gateway become mwan3 interfaces, members, policies, and rules
+  (dl12345/mwan3, the nftables port, built by the project);
+- IPsec site-to-site tunnels with pre-shared keys (pfSense phase 1/2,
+  OPNsense Swanctl connections) as strongswan-swanctl remotes and tunnels,
+  with a firewall zone for the remote subnets that takes the rules of the
+  source IPsec interface;
+- uplink bandwidth from pfSense limiters and ALTQ root queues or OPNsense
+  shaper pipes as an SQM CAKE queue;
+- WireGuard, OpenVPN (TLS mode), Dynamic DNS, UPnP/NAT-PMP, SNMP, LLDP,
+  Wake-on-LAN entries, remote syslog, the NTP server, and mDNS reflection
+  (Avahi);
 - SSH: administrator SSH keys are added to root; other administrator and
   shell users are created with their SSH keys and a LuCI login.
 
+DHCP and DNS follow the source. ISC dhcpd and dnsmasq sources get dnsmasq
+and odhcpd. A source that served DHCP with Kea keeps Kea with every pool,
+option, and reservation and gets luci-app-kea; the review screen offers Kea
+without luci-app-kea or dnsmasq instead. A source that resolved with Unbound
+keeps Unbound (recursion, DNSSEC, host overrides as local data, domain
+overrides and DNS over TLS as forward zones), or dnsmasq if chosen. With Kea
+and Unbound together, dnsmasq is disabled. Names of DHCP clients reach DNS
+only where the source registered them.
+
 Passwords of user accounts are never imported. The root password and every
-imported user's password must be set after first boot (LuCI or `passwd`);
-imported users have no usable password until then. Service credentials that
-the configuration needs to work (PPPoE, Dynamic DNS, OpenVPN client
-authentication) are transferred.
+imported user's password must be set after first boot (LuCI or `passwd`).
+Service credentials that the configuration needs to work (PPPoE, Dynamic DNS,
+OpenVPN client authentication, IPsec pre-shared keys) are transferred.
 
-Only the OpenWrt packages that the converted settings need (for example
-`kmod-wireguard`, `openvpn-openssl`, `kmod-bonding`, `ddns-scripts`,
-`miniupnpd-nftables`) are installed. They come from an offline bundle in the
-installer image that holds the official signed feed indexes and packages of
-the embedded release, so no network access is needed. Installed packages of
-the source system are mapped to OpenWrt equivalents, including packages from
-woffko repositories, and listed as recommendations in the report; see
-[FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
+Only the OpenWrt packages that the converted settings need are installed,
+from an offline bundle in the installer image: official packages with the
+signed feed indexes of the embedded release, and packages from outside the
+feeds (mwan3, luci-app-mwan3, luci-app-kea) built from pinned sources or
+pinned by SHA-256, installed only after their checksum matches. Installed
+packages of the source system are mapped to OpenWrt equivalents and listed
+as recommendations; see [FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
 
-Not converted and reported: IPsec, traffic shaper and limiters, gateway
-groups, CARP, captive portal, Kea subnets, schedules, policy routing,
+Not converted and reported: CARP high availability, captive portal,
+schedules, IPv6 gateway groups, mobile IPsec clients, certificate and EAP
+authentication, route-based IPsec, shaper queues and per-host limiters,
 dynamic alias types (URL tables, GeoIP, host names), and the settings of
 recommended packages. Every converted, approximated, and skipped item is
 listed in the review and saved to `/etc/owrt-installer/foreign/report.txt`
@@ -306,17 +348,19 @@ handled. If any mapped port is missing, nothing is changed, the default
 OpenWrt network (LAN `192.168.1.1` on the first port) stays active, and the
 reason is written to `/etc/owrt-installer/foreign/failed`.
 
-Automation requires an explicit mapping decision:
+Automation requires an explicit mapping decision unless every port is mapped
+exactly:
 
 ```sh
+owrt-install --target /dev/sda --import-foreign-disk
+owrt-install --target /dev/sda --import-foreign-disk /dev/sda3 \
+  --foreign-dhcp dnsmasq --foreign-dns unbound
 owrt-install --target /dev/sda --import-foreign /path/to/config.xml \
   --accept-inferred-mapping
-owrt-install --target /dev/sda --import-foreign /path/to/config.xml \
+owrt-install --target /dev/sda --import-foreign /path/to/backup.xml \
+  --import-foreign-password-file /path/to/password.txt \
   --nic-map igb0=00:11:22:33:44:55 --nic-map igb1=eth1 --nic-map em0=none
 ```
-
-Encrypted backups are rejected with a message; export an unencrypted file
-instead.
 
 ### Storage profiles, rescue, and upgrades
 
@@ -601,9 +645,9 @@ The installed system also contains `/etc/openwrt-installer-release`.
 ## Future Work
 
 - Continue the pfSense/OPNsense import roadmap in
-  `FOREIGN_CONFIG_IMPORT_PLAN.md`: exact mapping from a migration bundle,
-  encrypted backups, IPsec, traffic shaping, multi-WAN, and conversion of
-  settings for more packages.
+  `FOREIGN_CONFIG_IMPORT_PLAN.md`: CARP/high availability for clusters
+  migrated together, encrypted FreeBSD disks, IPv6 multi-WAN, and settings of
+  more packages.
 - Export a validated RAM rescue snapshot to a selected USB device before the
   destructive confirmation.
 - Investigate read-only rescue for squashfs plus overlay installations.

@@ -127,8 +127,9 @@ run_convert_smoke() {
 
 	for product in pfsense-2.7.2 opnsense-26.7; do
 		out="$conv_dir/$product"
+		# Both sources resolve with Unbound; these checks cover the dnsmasq choice.
 		convert analyze --config "$FIXTURES/$product-mixed-a.xml" --inventory "$conv_dir/inventory.txt" \
-			--out "$out" --zoneinfo "$conv_dir/zoneinfo.uc" --sha256 abc --source "$product.xml" ||
+			--out "$out" --zoneinfo "$conv_dir/zoneinfo.uc" --sha256 abc --source "$product.xml" --dns dnsmasq ||
 			fail "Conversion failed for $product"
 		check_mixed_a_mapping "$out/mapping.txt"
 		assert_contains "$out/summary.txt" 'mapping_level=inferred'
@@ -299,10 +300,18 @@ run_cli_smoke() {
 --target /dev/sda --import-foreign /x.xml --nic-map BAD|Invalid --nic-map value: BAD
 --target /dev/sda --import-foreign /x.xml --config-backup /b.tar.gz|--import-foreign cannot be combined with --config-backup
 --target /dev/sda --import-foreign /x.xml --lan-mac 52:54:00:00:00:01 --wan-mac 52:54:00:00:00:02|use --nic-map instead of --lan-mac/--wan-mac
+--import-foreign-disk|--import-foreign-disk requires --target
+--target /dev/sda --import-foreign-disk /dev/sda3 --import-foreign /x.xml|--import-foreign-disk cannot be combined with --import-foreign
+--target /dev/sda --import-foreign-disk /tmp/x|Invalid --import-foreign-disk device: /tmp/x
+--target /dev/sda --import-foreign-disk --import-foreign-password-file /p|--import-foreign-password-file applies to --import-foreign files only
+--target /dev/sda --import-foreign-disk --config-backup /b.tar.gz|--import-foreign cannot be combined with --config-backup
+--import-foreign-password-file /p|--import-foreign-password-file requires --import-foreign
 EOF
 	OWRT_UI_MODE=line TERM=dumb TMPDIR="$cli_dir" sh "$INSTALLER" --help > "$cli_dir/help" 2>&1 ||
 		fail "Installer --help failed"
 	assert_contains "$cli_dir/help" '--import-foreign'
+	assert_contains "$cli_dir/help" '--import-foreign-disk [DEVICE]'
+	assert_contains "$cli_dir/help" '--import-foreign-password-file'
 }
 
 run_installer_smoke() {
@@ -369,6 +378,22 @@ run_installer_smoke() {
 	assert_contains "$inst_dir/interactive.out" '[2] em1 [opt3] -> NOT MAPPED'
 	assert_contains "$inst_dir/interactive.out" 'em0|opt1|eth5|52:54:00:0d:00:05|e1000|manual|'
 	assert_contains "$inst_dir/interactive.out" 'em1|opt3|eth4|52:54:00:0d:00:03|e1000e|manual|'
+
+	# The installer's own OWRT_CONFIG partition is listed first.
+	mkdir -p "$inst_dir/owrt-config/foreign-config"
+	cp "$FIXTURES/pfsense-2.7.2-mixed-a.xml" "$inst_dir/owrt-config/foreign-config/config.xml"
+	printf '%s\n' "/dev/test-usb1|vfat|16777216|TEST-USB|$inst_dir/usb" \
+		"/dev/test-usb3|vfat|41943040|OWRT_CONFIG|$inst_dir/owrt-config" > "$inst_dir/partitions2.list"
+	installer_env "$inst_dir" env OWRT_IMPORT_TEST_PARTITIONS_FILE="$inst_dir/partitions2.list" sh -eu -c '
+		. "$1"
+		foreign_import_scan_usb
+		cat "$FOREIGN_FILE_LIST"
+		cleanup
+	' sh "$INSTALLER" < /dev/null > "$inst_dir/order.out" 2>&1 || fail "USB scan with OWRT_CONFIG failed"
+	[ "$(sed -n 1p "$inst_dir/order.out" | cut -d'|' -f1-5)" = "1|/dev/test-usb3|vfat|foreign-config/config.xml|OWRT_CONFIG" ] ||
+		fail "OWRT_CONFIG files must be listed first: $(head -n 2 "$inst_dir/order.out")"
+	[ "$(sed -n 2p "$inst_dir/order.out" | cut -d'|' -f1-2)" = "2|/dev/test-usb1" ] ||
+		fail "Other USB files must follow: $(head -n 2 "$inst_dir/order.out")"
 }
 
 run_mode_switch_smoke() {
@@ -594,11 +619,25 @@ run_phase2_apply_smoke() {
 run_packages_smoke() {
 	pkg_dir="$1/packages"
 	mkdir -p "$pkg_dir/work/out" "$pkg_dir/root/etc/owrt-installer/foreign" "$pkg_dir/root/etc/apk/keys" \
-		"$pkg_dir/bundle/base" "$pkg_dir/bundle/kmods"
+		"$pkg_dir/bundle/base" "$pkg_dir/bundle/kmods" "$pkg_dir/bundle/external"
 	printf 'adb\n' > "$pkg_dir/bundle/base/packages.adb"
 	printf 'adb\n' > "$pkg_dir/bundle/kmods/packages.adb"
+	# External packages: one intact, one whose file was altered after the build.
+	printf 'mwan3 package\n' > "$pkg_dir/bundle/external/mwan3-1.apk"
+	printf 'luci package\n' > "$pkg_dir/bundle/external/luci-app-mwan3-1.apk"
+	printf 'kea ui\n' > "$pkg_dir/bundle/external/luci-app-kea-1.apk"
+	{
+		printf 'mwan3|mwan3-1.apk|%s|ip-full nftables-json\n' \
+			"$(sha256sum "$pkg_dir/bundle/external/mwan3-1.apk" | awk '{ print $1 }')"
+		printf 'luci-app-mwan3|luci-app-mwan3-1.apk|%s|luci-base\n' \
+			"$(sha256sum "$pkg_dir/bundle/external/luci-app-mwan3-1.apk" | awk '{ print $1 }')"
+		printf 'luci-app-kea|luci-app-kea-1.apk|%s|kea-uci\n' \
+			"0000000000000000000000000000000000000000000000000000000000000000"
+	} > "$pkg_dir/bundle/external/manifest.txt"
 	printf '%s\n' 'required|kmod-wireguard' 'required|wireguard-tools' 'required|bad;name' \
-		'required|not-bundled' 'recommended|haproxy' > "$pkg_dir/work/out/packages.txt"
+		'required|not-bundled' 'recommended|haproxy' 'external|mwan3' 'external|luci-app-mwan3' \
+		'external|luci-app-kea' 'external|unknown-ext' 'external-recommended|cake-autorate-rs' \
+		> "$pkg_dir/work/out/packages.txt"
 	printf 'Converted (1):\n' > "$pkg_dir/root/etc/owrt-installer/foreign/report.txt"
 	cat > "$pkg_dir/fake-apk" <<'EOF'
 #!/bin/sh
@@ -616,7 +655,7 @@ EOF
 		FOREIGN_WORKDIR="$2/work"
 		foreign_import_install_packages "$2/root"
 	' sh "$FOREIGN_LIB" "$pkg_dir" > "$pkg_dir/run.out" 2>&1 || fail "Package installation smoke failed"
-	assert_contains "$pkg_dir/run.out" 'could not be installed offline: not-bundled'
+	assert_contains "$pkg_dir/run.out" 'could not be installed offline: unknown-ext not-bundled luci-app-kea'
 	assert_contains "$pkg_dir/apk-calls" "IPKG_INSTROOT=$pkg_dir/root"
 	assert_contains "$pkg_dir/apk-calls" "--repositories-file /dev/null --repository $pkg_dir/bundle/base/packages.adb --repository $pkg_dir/bundle/kmods/packages.adb --network=no --cache=no --preserve-env --force-no-chroot add"
 	assert_not_contains "$pkg_dir/apk-calls" 'bad;name'
@@ -625,8 +664,613 @@ EOF
 	assert_contains "$state/packages-installed.txt" 'kmod-wireguard'
 	assert_contains "$state/packages-installed.txt" 'wireguard-tools'
 	assert_contains "$state/packages-pending.txt" 'not-bundled'
-	assert_contains "$state/report.txt" 'NOT installed: not-bundled'
-	assert_contains "$state/report.txt" 'apk update && apk add not-bundled'
+	assert_contains "$state/report.txt" 'NOT installed: unknown-ext not-bundled luci-app-kea'
+	assert_contains "$state/report.txt" 'apk update && apk add unknown-ext not-bundled luci-app-kea'
+	# Dependencies of the wanted external packages come from the signed indexes.
+	assert_contains "$pkg_dir/apk-calls" 'add kmod-wireguard wireguard-tools not-bundled ip-full nftables-json luci-base kea-uci'
+	# The intact external packages install in one unsigned transaction without repositories.
+	assert_contains "$pkg_dir/apk-calls" "--repositories-file /dev/null --allow-untrusted --network=no --cache=no --preserve-env --force-no-chroot add $pkg_dir/bundle/external/mwan3-1.apk $pkg_dir/bundle/external/luci-app-mwan3-1.apk"
+	assert_not_contains "$pkg_dir/apk-calls" 'luci-app-kea-1.apk'
+	assert_not_contains "$pkg_dir/apk-calls" 'cake-autorate-rs'
+	assert_contains "$pkg_dir/run.out" 'External package luci-app-kea failed its checksum and is not installed'
+	assert_contains "$state/packages-installed.txt" 'luci-app-mwan3'
+	assert_contains "$state/packages-pending.txt" 'luci-app-kea'
+	assert_contains "$state/packages-pending.txt" 'unknown-ext'
+}
+
+# Validation helpers for values written to third-party configurations.
+# Encrypted exports, made at run time with each parameter set the products
+# use: pfSense (no header lines, 64 columns) at 500000 and 10000 PBKDF2
+# iterations and legacy MD5; OPNsense (header lines, 76 columns) with
+# SHA-512 and 100000 iterations, and its pre-21.7 format without headers.
+encrypt_backup() {
+	enc_style="$1"
+	enc_in="$2"
+	enc_out="$3"
+	enc_pass="$4"
+	case "$enc_style" in
+		pfsense-500000) set -- -md sha256 -pbkdf2 -iter 500000; enc_cols=64 ;;
+		pfsense-10000) set -- -md sha256 -pbkdf2 -iter 10000; enc_cols=64 ;;
+		pfsense-legacy) set -- -md md5; enc_cols=64 ;;
+		opnsense) set -- -md sha512 -pbkdf2 -iter 100000; enc_cols=76 ;;
+		opnsense-legacy) set -- -md md5; enc_cols=76 ;;
+		*) fail "unknown encryption style $enc_style" ;;
+	esac
+	{
+		printf '%s\n' '---- BEGIN config.xml ----'
+		if [ "$enc_style" = "opnsense" ]; then
+			printf '%s\n' 'Version: OPNsense 26.7.9_3' 'Cipher: AES-256-CBC' 'PBKDF2: 100000' 'Hash: SHA512' ''
+		fi
+		openssl enc -e -aes-256-cbc -salt "$@" -in "$enc_in" -pass "file:$enc_pass" 2>/dev/null |
+			base64 -w "$enc_cols"
+		printf '%s\n' '---- END config.xml ----'
+	} > "$enc_out" || fail "Could not encrypt $enc_in ($enc_style)"
+}
+
+run_crypt_smoke() {
+	crypt_dir="$1/crypt"
+	mkdir -p "$crypt_dir/bin"
+	write_inventory "$crypt_dir/inventory.txt"
+	write_zoneinfo "$crypt_dir/zoneinfo.uc"
+	printf '%s\n' 'fixture-backup-pass' > "$crypt_dir/pass"
+	printf '%s\r\n' 'fixture-backup-pass' > "$crypt_dir/pass-crlf"
+	printf '%s\n' 'not-the-password' > "$crypt_dir/wrong"
+	# The password must never reach a command line: record every openssl call.
+	real_openssl="$(command -v openssl)"
+	cat > "$crypt_dir/bin/openssl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$crypt_dir/openssl-argv"
+exec "$real_openssl" "\$@"
+EOF
+	chmod 0755 "$crypt_dir/bin/openssl"
+
+	for style in pfsense-500000 pfsense-10000 pfsense-legacy opnsense opnsense-legacy; do
+		case "$style" in
+			pfsense*) plain="$FIXTURES/pfsense-2.7.2-mixed-a.xml" ;;
+			*) plain="$FIXTURES/opnsense-26.7-mixed-a.xml" ;;
+		esac
+		encrypt_backup "$style" "$plain" "$crypt_dir/$style.xml" "$crypt_dir/pass"
+		pass_file="$crypt_dir/pass"
+		[ "$style" != "pfsense-10000" ] || pass_file="$crypt_dir/pass-crlf"
+		installer_env "$crypt_dir" env OWRT_FOREIGN_OPENSSL="$crypt_dir/bin/openssl" sh -eu -c '
+			. "$1"
+			INSTALL_LOG="$2/install.log"
+			FOREIGN_PASSWORD_FILE_REQUEST="$4"
+			foreign_import_prepare_file "$3"
+			cmp "$FOREIGN_WORKDIR/config.xml" "$5"
+			printf "label=%s\nproduct=%s\nencryption=%s\n" "$FOREIGN_SOURCE_LABEL" "$FOREIGN_PRODUCT" "$FOREIGN_ENCRYPTION"
+			find "$FOREIGN_WORKDIR" -name pass -print
+			cleanup
+		' sh "$INSTALLER" "$crypt_dir" "$crypt_dir/$style.xml" "$pass_file" "$plain" \
+			< /dev/null > "$crypt_dir/$style.out" 2>&1 ||
+			{ cat "$crypt_dir/$style.out" >&2; fail "Encrypted backup ($style) was not decrypted"; }
+		assert_contains "$crypt_dir/$style.out" "label=$crypt_dir/$style.xml (encrypted)"
+		assert_not_contains "$crypt_dir/$style.out" '/encrypted/pass'
+	done
+	assert_contains "$crypt_dir/pfsense-500000.out" 'product=pfsense'
+	assert_contains "$crypt_dir/pfsense-500000.out" 'encryption=AES-256-CBC, SHA256, PBKDF2 500000 iterations'
+	assert_contains "$crypt_dir/pfsense-10000.out" 'encryption=AES-256-CBC, SHA256, PBKDF2 10000 iterations'
+	assert_contains "$crypt_dir/pfsense-legacy.out" 'encryption=AES-256-CBC, MD5, legacy key derivation'
+	assert_contains "$crypt_dir/opnsense.out" 'product=opnsense'
+	assert_contains "$crypt_dir/opnsense.out" 'encryption=AES-256-CBC, SHA512, PBKDF2 100000 iterations'
+	assert_contains "$crypt_dir/opnsense-legacy.out" 'encryption=AES-256-CBC, MD5, legacy key derivation'
+	# openssl reads the password from a private file only.
+	assert_contains "$crypt_dir/openssl-argv" '-pass file:'
+	assert_not_contains "$crypt_dir/openssl-argv" ' pass:'
+
+	# Wrong password, missing password file, damaged envelope.
+	printf '%s\n' '---- BEGIN config.xml ----' 'U2FsdGVkX19hYmNkZWZnaA==' > "$crypt_dir/truncated.xml"
+	installer_env "$crypt_dir" env OWRT_FOREIGN_OPENSSL="$crypt_dir/bin/openssl" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		FOREIGN_PASSWORD_FILE_REQUEST="$2/wrong"
+		if foreign_import_prepare_file "$2/opnsense.xml"; then exit 1; fi
+		printf "wrong: %s\n" "$FOREIGN_ERROR"
+		FOREIGN_PASSWORD_FILE_REQUEST=""
+		if foreign_import_prepare_file "$2/pfsense-500000.xml"; then exit 1; fi
+		printf "missing: %s\n" "$FOREIGN_ERROR"
+		FOREIGN_PASSWORD_FILE_REQUEST="$2/pass"
+		if foreign_import_prepare_file "$2/truncated.xml"; then exit 1; fi
+		printf "damaged: %s\n" "$FOREIGN_ERROR"
+		cleanup
+	' sh "$INSTALLER" "$crypt_dir" < /dev/null > "$crypt_dir/errors.out" 2>&1 ||
+		{ cat "$crypt_dir/errors.out" >&2; fail "Encrypted backup error cases failed"; }
+	assert_contains "$crypt_dir/errors.out" 'wrong: The backup could not be decrypted: the password is wrong, or the backup is damaged.'
+	assert_contains "$crypt_dir/errors.out" 'missing: This backup is encrypted. Pass its password with --import-foreign-password-file FILE.'
+	assert_contains "$crypt_dir/errors.out" 'damaged: The encrypted backup is damaged or incomplete.'
+
+	# Interactive: a wrong password, then the right one, at the hidden prompt.
+	printf '%s\n' 'not-the-password' 'fixture-backup-pass' > "$crypt_dir/answers"
+	installer_env "$crypt_dir" env OWRT_FOREIGN_OPENSSL="$crypt_dir/bin/openssl" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		foreign_import_copy_to_ram "$2/opnsense.xml"
+		foreign_import_decrypt_if_needed interactive
+		cmp "$FOREIGN_WORKDIR/config.xml" "$3"
+		printf "interactive=%s\n" "$FOREIGN_ENCRYPTION"
+		cleanup
+	' sh "$INSTALLER" "$crypt_dir" "$FIXTURES/opnsense-26.7-mixed-a.xml" < "$crypt_dir/answers" \
+		> "$crypt_dir/interactive.out" 2>&1 ||
+		{ cat "$crypt_dir/interactive.out" >&2; fail "Interactive decryption failed"; }
+	assert_contains "$crypt_dir/interactive.out" 'This OPNsense backup is encrypted.'
+	assert_contains "$crypt_dir/interactive.out" 'Attempt 1 of 5 failed.'
+	assert_contains "$crypt_dir/interactive.out" 'interactive=AES-256-CBC, SHA512, PBKDF2 100000 iterations'
+
+	# The password appears in no output, log, or openssl command line.
+	for checked in "$crypt_dir"/*.out "$crypt_dir/install.log" "$crypt_dir/openssl-argv"; do
+		[ -e "$checked" ] || continue
+		assert_not_contains "$checked" 'fixture-backup-pass'
+		assert_not_contains "$checked" 'not-the-password'
+	done
+	if find "$crypt_dir" -maxdepth 1 -name 'owrt-foreign.*' -print | grep . >/dev/null 2>&1; then
+		fail "Cleanup left a foreign import workspace"
+	fi
+}
+
+# Installed firewalls on local disks, simulated with directory trees and
+# stand-ins for grub-fstest and zdb that serve files from them with the same
+# command syntax as the real tools.
+write_disk_tools() {
+	cat > "$1/grub-fstest" <<'EOF'
+#!/bin/sh
+# grub-fstest [-n LEN] IMAGE cp|ls (loop0)/PATH [DEST]
+printf '%s\n' "grub-fstest $*" >> "${FAKE_TOOL_LOG:-/dev/null}"
+[ "$1" != "-n" ] || shift 2
+image="$1"; cmd="$2"; path="${3#(loop0)/}"
+case "$cmd" in
+	cp) [ -f "$image/$path" ] || exit 1; cp "$image/$path" "$4" ;;
+	ls) [ -d "$image/$path" ] || exit 1; ls "$image/$path" ;;
+	*) exit 2 ;;
+esac
+EOF
+	cat > "$1/zdb" <<'EOF'
+#!/bin/sh
+# zdb -l DEV | zdb -e -p DIR [-X] -d POOL | zdb -e -p DIR [-X] -r DATASET PATH DEST
+# zdb -e -p DIR [-X] -vvvv -O DATASET DIR (directory listing)
+printf '%s\n' "zdb $*" >> "${FAKE_TOOL_LOG:-/dev/null}"
+if [ "$1" = "-l" ]; then
+	[ -f "$2/.pool" ] || exit 1
+	printf '    version: 5000\n    name: '"'"'%s'"'"'\n' "$(cat "$2/.pool")"
+	exit 0
+fi
+[ "$1" = "-e" ] && [ "$2" = "-p" ] || exit 2
+root="$(readlink "$3/part")"; shift 3
+if [ "$1" = "-X" ]; then shift; else [ ! -e "$root/.needs-rewind" ] || exit 1; fi
+case "$1" in
+	-d) while IFS= read -r ds; do printf 'Dataset %s [ZPL], ID 54, cr_txg 1, 1M, 9 objects\n' "$ds"; done < "$root/.datasets" ;;
+	-r) ds="$(printf '%s' "$2" | tr / %)"; [ -f "$root/$ds/$3" ] || exit 1; cp "$root/$ds/$3" "$4" ;;
+	-vvvv)
+		[ "$2" = "-O" ] || exit 2
+		ds="$(printf '%s' "$3" | tr / %)"
+		[ -d "$root/$ds/$4" ] || exit 1
+		printf '\tmicrozap: 512 bytes, 2 entries\n\n'
+		for f in "$root/$ds/$4"/*; do printf '\t\t%s = 9 (type: Regular File)\n' "$(basename "$f")"; done
+		;;
+	*) exit 2 ;;
+esac
+EOF
+	chmod 0755 "$1/grub-fstest" "$1/zdb"
+}
+
+run_disk_smoke() {
+	disk_dir="$1/disk"
+	mkdir -p "$disk_dir/bin" "$disk_dir/zfs" "$disk_dir/ufs/conf" "$disk_dir/ufs/var/log"
+	write_disk_tools "$disk_dir/bin"
+	write_inventory_c "$disk_dir/inventory.txt"
+	write_zoneinfo "$disk_dir/zoneinfo.uc"
+	nics="$FIXTURES/openwrt-25.12.5-mixed-c-sysfs-nics.txt"
+
+	# pfSense on ZFS: boot environment "default" holds the current
+	# configuration, "old" an older one. The boot log names every port with
+	# the MAC address it has on this machine.
+	zfs="$disk_dir/zfs"
+	printf 'pfSense\n' > "$zfs/.pool"
+	printf '%s\n' pfSense pfSense/ROOT pfSense/ROOT/default pfSense/ROOT/default/cf pfSense/ROOT/old \
+		pfSense/ROOT/old/cf pfSense/var pfSense/var/log > "$zfs/.datasets"
+	# One directory per dataset ("/" -> "%"): /cf is its own file system.
+	mkdir -p "$zfs/pfSense%ROOT%default%cf/conf" "$zfs/pfSense%ROOT%old%cf/conf" "$zfs/pfSense%var%log" \
+		"$zfs/pfSense%ROOT%default/cf"
+	cp "$FIXTURES/pfsense-2.7.2-mixed-c.xml" "$zfs/pfSense%ROOT%default%cf/conf/config.xml"
+	mkdir -p "$zfs/pfSense%ROOT%default%cf/conf/backup"
+	sed 's/<hostname>fw-lab</<hostname>fw-saved</' "$FIXTURES/pfsense-2.7.2-mixed-a.xml" \
+		> "$zfs/pfSense%ROOT%default%cf/conf/backup/config-1795000000.xml"
+	printf 'x\n' > "$zfs/pfSense%ROOT%default%cf/conf/backup/backup.cache"
+	sed 's/<hostname>fw-lab</<hostname>fw-older</' "$FIXTURES/pfsense-2.7.2-mixed-a.xml" |
+		awk '/<revision>/ { r = 1 } r && /<time>/ { sub(/<time>[0-9]+</, "<time>1000<"); r = 0 } { print }' \
+		> "$zfs/pfSense%ROOT%old%cf/conf/config.xml"
+	{
+		printf '%s\n' 'Copyright (c) 1992-2023 The FreeBSD Project.' 'virtio_pci0: <VirtIO PCI (modern) Network adapter>'
+		for pair in vtnet0:eth0 vtnet1:eth1 vtnet2:eth2 vmx0:eth3 igb0:eth4 igb1:eth5 igb2:eth6 igb3:eth7 \
+			em0:eth8 em1:eth9; do
+			printf '%s: Ethernet address: %s\n' "${pair%%:*}" \
+				"$(awk -F'|' -v n="${pair#*:}" '$1 == n { print toupper($2) }' "$nics")"
+		done
+		printf '%s\n' 'lagg0: Ethernet address: 02:00:00:00:00:01' 'bogus line: Ethernet address: zz'
+	} > "$zfs/pfSense%var%log/dmesg.boot"
+	: > "$zfs/.needs-rewind"
+
+	# OPNsense on UFS: dmesg.today lacks em1, which falls back to inference.
+	ufs="$disk_dir/ufs"
+	cp "$FIXTURES/opnsense-26.7-mixed-c.xml" "$ufs/conf/config.xml"
+	# dmesg.today is written once a day and may predate the last boot; the
+	# virtio ports appear only in the system log (syslog format).
+	mkdir -p "$ufs/var/log/system"
+	grep -v -e '^em1:' -e '^vtnet' "$zfs/pfSense%var%log/dmesg.boot" | sed 's/^/[1] /' > "$ufs/var/log/dmesg.today"
+	grep '^vtnet' "$zfs/pfSense%var%log/dmesg.boot" |
+		sed 's/^/<13>1 2026-11-20T06:26:31+02:00 fw-lab.lab.example kernel - - [meta sequenceId="125"] <6>[1] /' \
+		> "$ufs/var/log/system/latest.log"
+
+	printf '%s\n' "/dev/sda3|zfs|/dev/sda|33283899392|$zfs" "/dev/sdb3|ufs|/dev/sdb|25496649728|$ufs" \
+		"/dev/sdc2|ufs|/dev/sdc|1048576|$disk_dir/empty" > "$disk_dir/partitions"
+	mkdir -p "$disk_dir/empty"
+
+	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions" \
+		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" \
+		FAKE_TOOL_LOG="$disk_dir/tools.log" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/sda
+		FOREIGN_DISK_REQUEST=auto
+		if foreign_import_prepare_requested; then exit 1; fi
+		printf "auto: %s\n" "$FOREIGN_ERROR"
+		cat "$FOREIGN_DISK_DIR/found"
+		printf "menu: %s\n" "$(foreign_disk_describe 1)" "$(foreign_disk_describe 2)"
+		FOREIGN_DISK_REQUEST=/dev/sda
+		foreign_import_prepare_requested
+		printf "zfs: label=%s level=%s product=%s host=%s\n" "$FOREIGN_SOURCE_LABEL" "$FOREIGN_MAPPING_LEVEL" \
+			"$FOREIGN_PRODUCT" "$FOREIGN_HOSTNAME"
+		cp "$FOREIGN_WORKDIR/out/mapping.txt" "$2/zfs-mapping.txt"
+		FOREIGN_DISK_REQUEST=/dev/sdb3
+		if foreign_import_prepare_requested; then exit 1; fi
+		printf "ufs-strict: %s\n" "$FOREIGN_ERROR"
+		FOREIGN_ACCEPT_INFERRED=1
+		foreign_import_prepare_requested
+		printf "ufs: label=%s level=%s product=%s\n" "$FOREIGN_SOURCE_LABEL" "$FOREIGN_MAPPING_LEVEL" "$FOREIGN_PRODUCT"
+		cp "$FOREIGN_WORKDIR/out/mapping.txt" "$2/ufs-mapping.txt"
+		FOREIGN_DISK_REQUEST=/dev/sdc
+		if foreign_import_prepare_requested; then exit 1; fi
+		printf "missing: %s\n" "$FOREIGN_ERROR"
+		cleanup
+	' sh "$INSTALLER" "$disk_dir" < /dev/null > "$disk_dir/requested.out" 2>&1 ||
+		{ cat "$disk_dir/requested.out" >&2; fail "Disk import smoke failed"; }
+	out="$disk_dir/requested.out"
+	assert_contains "$out" 'auto: Several installed firewalls were found; name one with --import-foreign-disk DEVICE: /dev/sda3 /dev/sdb3'
+	assert_contains "$out" '1|/dev/sda3|zfs|/dev/sda|pfsense|23.3|fw-lab|'
+	assert_contains "$out" '|ZFS pool pfSense, pfSense/ROOT/default/cf:/conf/config.xml (rewound to the last consistent state)'
+	assert_contains "$out" '2|/dev/sdb3|ufs|/dev/sdb|opnsense|'
+	assert_contains "$out" 'menu: pfSense on /dev/sda (host fw-lab, saved '
+	assert_contains "$out" 'menu: OPNsense on /dev/sdb (host fw-lab, saved 20'
+	assert_contains "$out" 'zfs: label=/dev/sda3 :: ZFS pool pfSense, pfSense/ROOT/default/cf:/conf/config.xml (rewound to the last consistent state) level=exact product=pfsense host=fw-lab'
+	assert_not_contains "$out" 'fw-older'
+	assert_contains "$disk_dir/zfs-mapping.txt" 'igb0|wan|eth4|52:54:00:0d:00:01|igb|exact|'
+	assert_contains "$disk_dir/zfs-mapping.txt" 'vtnet2|opt10|eth2|52:54:00:0d:00:0a|virtio_net|exact|'
+	[ "$(grep -c '|exact|' "$disk_dir/zfs-mapping.txt")" = "10" ] || fail "Every ZFS-source port must map exactly"
+	assert_contains "$out" 'ufs-strict: Inferred mapping needs --accept-inferred-mapping or --nic-map for every port: em1=52:54:00:0d:00:05'
+	assert_contains "$out" 'ufs: label=/dev/sdb3 :: /conf/config.xml level=inferred product=opnsense'
+	assert_contains "$disk_dir/ufs-mapping.txt" 'em1|opt3|eth9|52:54:00:0d:00:05|e1000|inferred|'
+	assert_contains "$disk_dir/ufs-mapping.txt" 'em0|opt1|eth8|52:54:00:0d:00:03|e1000e|exact|'
+	assert_contains "$disk_dir/ufs-mapping.txt" 'vtnet1|opt9|eth1|52:54:00:0d:00:09|virtio_net|exact|'
+	assert_contains "$out" 'missing: No pfSense or OPNsense configuration was found on /dev/sdc.'
+	# Read-only use of the tools: only label, listing, and copy commands ran.
+	assert_not_contains "$disk_dir/tools.log" ' import'
+	if grep -Ev '^(grub-fstest -n [0-9]+ .* cp \(loop0\)/|grub-fstest [^ ]+ ls \(loop0\)/|zdb -l |zdb -e -p .* (-X )?(-[dr]|-vvvv -O) )' "$disk_dir/tools.log" |
+		grep . >/dev/null; then
+		fail "Unexpected reader invocation: $(grep -Ev '^(grub-fstest -n|zdb -l |zdb -e -p )' "$disk_dir/tools.log" | head -n 1)"
+	fi
+	if find "$disk_dir" -maxdepth 1 -name 'owrt-foreign*' -print | grep . >/dev/null 2>&1; then
+		fail "Cleanup left a foreign import workspace"
+	fi
+
+	# Interactive: the found firewall is the first installation type; the
+	# review screen switches DHCP from Kea to dnsmasq, then continues.
+	printf '%s\n' "/dev/sda3|zfs|/dev/sda|33283899392|$zfs" > "$disk_dir/partitions1"
+	printf '%s\n' 1 1 12 3 11 '' '' > "$disk_dir/answers"
+	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \
+		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/sda
+		scan_foreign_disks_for_menu
+		select_installation_type
+		printf "selected=%s\n" "$SELECTED_INSTALL_MODE"
+		prepare_interactive_foreign_import "disk:${SELECTED_INSTALL_MODE#foreign-disk:}"
+		printf "mode=%s level=%s dhcp=%s dns=%s\n" "$INSTALL_MODE" "$FOREIGN_MAPPING_LEVEL" \
+			"$FOREIGN_DHCP_BACKEND" "$FOREIGN_DNS_BACKEND"
+		foreign_import_summary_lines
+		cleanup
+	' sh "$INSTALLER" "$disk_dir" < "$disk_dir/answers" > "$disk_dir/interactive.out" 2>&1 ||
+		{ sed -n '1,200p' "$disk_dir/interactive.out" >&2; fail "Interactive disk import failed"; }
+	assert_contains "$disk_dir/interactive.out" 'Import pfSense on /dev/sda (host fw-lab, saved '
+	assert_contains "$disk_dir/interactive.out" 'selected=foreign-disk:1'
+	assert_contains "$disk_dir/interactive.out" 'DHCP server: Kea with luci-app-kea (as in the source)'
+	assert_contains "$disk_dir/interactive.out" 'mode=foreign level=exact dhcp=dnsmasq dns=unbound'
+	assert_contains "$disk_dir/interactive.out" 'DHCP server: dnsmasq instead of Kea'
+	assert_contains "$disk_dir/interactive.out" 'DNS server: Unbound (as in the source)'
+	assert_contains "$disk_dir/interactive.out" 'Saved configuration from 2026-11-18 '
+
+	# A saved configuration from the history instead of the current one.
+	printf '%s\n' 1 2 6 '' '' > "$disk_dir/answers2"
+	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \
+		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/sda
+		scan_foreign_disks_for_menu
+		select_installation_type
+		prepare_interactive_foreign_import "disk:${SELECTED_INSTALL_MODE#foreign-disk:}"
+		printf "host=%s label=%s\n" "$FOREIGN_HOSTNAME" "$FOREIGN_SOURCE_LABEL"
+		cleanup
+	' sh "$INSTALLER" "$disk_dir" < "$disk_dir/answers2" > "$disk_dir/history.out" 2>&1 ||
+		{ sed -n '1,200p' "$disk_dir/history.out" >&2; fail "Saved configuration import failed"; }
+	assert_contains "$disk_dir/history.out" 'host=fw-saved label=/dev/sda3 :: ZFS pool pfSense'
+	assert_contains "$disk_dir/history.out" ', saved configuration config-1795000000.xml'
+}
+
+# Phase 3: virtual IPs and the four DHCP/DNS stacks on the mixed-c fixtures.
+run_phase3_dhcpdns_smoke() {
+	p3_dir="$1/phase3-dhcpdns"
+	mkdir -p "$p3_dir"
+	write_inventory_c "$p3_dir/inventory.txt"
+	write_zoneinfo "$p3_dir/zoneinfo.uc"
+
+	for product in pfsense-2.7.2 opnsense-26.7; do
+		for stack in default dnsmasq-dns dnsmasq-dhcp dnsmasq-both no-luci; do
+			case "$stack" in
+				default) set -- ;;
+				dnsmasq-dns) set -- --dns dnsmasq ;;
+				dnsmasq-dhcp) set -- --dhcp dnsmasq ;;
+				dnsmasq-both) set -- --dhcp dnsmasq --dns dnsmasq ;;
+				no-luci) set -- --luci-kea no ;;
+			esac
+			convert analyze --config "$FIXTURES/$product-mixed-c.xml" --inventory "$p3_dir/inventory.txt" \
+				--out "$p3_dir/$product-$stack" --zoneinfo "$p3_dir/zoneinfo.uc" "$@" ||
+				fail "Phase 3 conversion ($stack) failed for $product"
+		done
+		out="$p3_dir/$product-default"
+		assert_contains "$out/summary.txt" 'dhcp_source=kea'
+		assert_contains "$out/summary.txt" 'dhcp_backend=kea'
+		assert_contains "$out/summary.txt" 'luci_kea=yes'
+		assert_contains "$out/summary.txt" 'dns_source=unbound'
+		assert_contains "$out/summary.txt" 'dns_backend=unbound'
+		assert_contains "$out/report.txt" 'Virtual IP 10.0.2.100/24 (ipalias, "printer public") -> additional address on wan.'
+		assert_contains "$out/report.txt" 'Virtual IP 192.168.1.230/24 (carp, "lan carp") -> plain address on lan; CARP high availability (VHID 1) is not converted.'
+		assert_contains "$out/report.txt" 'Virtual IP 192.168.1.231/32 (proxyarp, "proxy arp host") -> address 192.168.1.231/32 on lan'
+		assert_contains "$out/report.txt" 'converted to DNAT and SNAT on the converted virtual IP 10.0.2.100.'
+		assert_contains "$out/report.txt" 'DHCP server: Kea as in the source, with luci-app-kea.'
+		assert_contains "$out/report.txt" 'DNS domain override corp.example -> Unbound forward zone to 10.99.0.53.'
+		assert_contains "$out/report.txt" 'dnsmasq is disabled: Kea serves DHCP, Unbound DNS, and odhcpd router advertisements.'
+		for pkg in kea-dhcp4 kea-uci kea-lfc unbound-daemon luci-app-unbound; do
+			assert_contains "$out/packages.txt" "required|$pkg"
+		done
+		assert_contains "$out/packages.txt" 'external|luci-app-kea'
+		assert_not_contains "$p3_dir/$product-no-luci/packages.txt" 'luci-app-kea'
+		assert_contains "$p3_dir/$product-no-luci/summary.txt" 'luci_kea=no'
+		assert_contains "$p3_dir/$product-dnsmasq-both/summary.txt" 'dhcp_backend=dnsmasq'
+		assert_contains "$p3_dir/$product-dnsmasq-both/summary.txt" 'dns_backend=dnsmasq'
+		assert_not_contains "$p3_dir/$product-dnsmasq-both/packages.txt" 'kea'
+		assert_not_contains "$p3_dir/$product-dnsmasq-both/packages.txt" 'unbound'
+		assert_contains "$p3_dir/$product-dnsmasq-both/report.txt" 'DNS server: dnsmasq instead of Unbound (selected)'
+		assert_contains "$p3_dir/$product-dnsmasq-dhcp/report.txt" 'DHCP server: dnsmasq instead of Kea (selected)'
+		assert_contains "$p3_dir/$product-dnsmasq-dhcp/report.txt" 'dnsmasq serves DHCP only; Unbound answers DNS.'
+		python3 -I - "$out/plan.json" "$product" > "$p3_dir/$product-kea.txt" <<'EOF' || fail "Kea plan check failed for $2"
+import json, sys
+plan = json.load(open(sys.argv[1]))
+kea = [o for o in plan["ops"] if o.get("op") == "file" and o["path"] == "/etc/kea/kea-dhcp4.conf"]
+assert len(kea) == 1 and kea[0]["subst"] is True
+conf = json.loads(kea[0]["content"])["Dhcp4"]
+for s in conf["subnet4"]:
+    assert s["interface"], s
+    print(s["subnet"], s["interface"], " ".join(p["pool"] for p in s["pools"]),
+          " ".join(r["hw-address"] + "=" + r["ip-address"] for r in s.get("reservations", [])))
+assert "name" not in conf["lease-database"]
+assert conf["loggers"][0]["output-options"] == [{"output": "syslog"}]
+svc = [o for o in plan["ops"] if o.get("op") == "service"]
+print("service", " ".join(o["name"] + ":" + o["action"] for o in svc))
+EOF
+		assert_contains "$p3_dir/$product-kea.txt" '192.168.1.0/24 br-lan 192.168.1.100 - 192.168.1.199 52:54:00:aa:bb:01=192.168.1.50'
+		assert_contains "$p3_dir/$product-kea.txt" '10.10.10.0/24 ${port:igb1}.10 10.10.10.100 - 10.10.10.150'
+		assert_contains "$p3_dir/$product-kea.txt" 'service dnsmasq:disable'
+		# Multi-WAN with mwan3.
+		assert_contains "$out/report.txt" 'Gateway WAN_DHCP -> mwan3 interface wan: tracks 10.0.2.2 every 1 s, latency 200/500 ms, loss 10/20 %.'
+		assert_contains "$out/report.txt" 'Gateway WAN2_DHCP -> mwan3 interface opt9: tracks 10.9.0.2'
+		assert_contains "$out/report.txt" 'Gateway group WANFAILOVER (WAN then WAN2, trigger down) -> mwan3 policy wanfailover: 2 member(s) in 2 tier(s).'
+		assert_contains "$out/report.txt" 'Gateway group WANBALANCE (WAN and WAN2 weighted, trigger downloss) -> mwan3 policy wanbalance: 2 member(s) in 1 tier(s).'
+		assert_contains "$out/report.txt" 'Rule "Cloudflare via balance" gateway WANBALANCE -> mwan3 rule(s) from lan via policy wanbalance.'
+		assert_contains "$out/report.txt" 'Rule "IOT via WAN2" gateway WAN2_DHCP -> mwan3 rule(s) from opt5 via policy opt9_only.'
+		assert_contains "$out/packages.txt" 'external|mwan3'
+		assert_contains "$out/packages.txt" 'external|luci-app-mwan3'
+		assert_not_contains "$out/report.txt" 'policy routing via'
+		# IPsec, SQM, and simple services.
+		assert_contains "$out/report.txt" 'Rule "IPsec any" on enc0 -> 2 fw4 rule(s).'
+		assert_contains "$out/report.txt" 'IPsec: IKE (UDP 500/4500) and ESP from 1 peer(s) are allowed'
+		assert_contains "$out/report.txt" 'Bandwidth on wan -> SQM CAKE: download 50000 kbit/s, upload 10000 kbit/s.'
+		assert_contains "$out/report.txt" 'LLDP -> lldpd on lan, opt6.'
+		assert_contains "$out/report.txt" 'Wake-on-LAN entry 52:54:00:aa:bb:01 ("nas") -> etherwake target.'
+		assert_contains "$out/report.txt" 'Remote syslog 192.168.1.60:514 (udp) -> system log forwarding.'
+		assert_contains "$out/report.txt" 'mDNS reflection -> Avahi reflector between lan, opt5'
+		for pkg in strongswan-swanctl strongswan-mod-openssl sqm-scripts kmod-sched-cake snmpd-nossl lldpd etherwake \
+			avahi-nodbus-daemon; do
+			assert_contains "$out/packages.txt" "required|$pkg"
+		done
+		assert_contains "$out/packages.txt" 'external-recommended|cake-autorate-rs'
+		# The pre-shared key is stored in hexadecimal form only.
+		assert_not_contains "$out/plan.json" 'fixture-psk-not-secret'
+		assert_contains "$out/plan.json" '"pre_shared_key": "0x666978747572652d70736b2d6e6f742d736563726574"'
+	done
+	assert_contains "$p3_dir/pfsense-2.7.2-default/report.txt" 'IPsec "to opnsense" to 172.31.255.2 -> strongSwan remote r_to_opnsense (ikev2, pre-shared key, 1 tunnel(s)).'
+	assert_contains "$p3_dir/pfsense-2.7.2-default/report.txt" 'child "bridge to opnsense": 10.70.0.0/24 <-> 10.71.0.0/24 (aes256-sha256-modp2048).'
+	assert_contains "$p3_dir/opnsense-26.7-default/report.txt" 'IPsec "to pfsense" to 172.31.255.1 -> strongSwan remote r_to_pfsense (ikev2, pre-shared key, 1 tunnel(s)).'
+	assert_contains "$p3_dir/pfsense-2.7.2-default/report.txt" 'SNMP -> snmpd on UDP:192.168.1.1:161'
+	assert_contains "$p3_dir/opnsense-26.7-default/report.txt" 'SNMP -> snmpd on UDP:161,UDP6:161'
+	assert_not_contains "$p3_dir/opnsense-26.7-default/report.txt" "ENC0"
+	assert_contains "$p3_dir/pfsense-2.7.2-default/report.txt" 'Default gateway WANFAILOVER -> mwan3 default rule with policy wanfailover.'
+	assert_contains "$p3_dir/opnsense-26.7-default/report.txt" 'Default gateway switching -> mwan3 policy default_switch ordered by gateway priority.'
+	# Without groups or rules with a gateway there is no mwan3 configuration.
+	assert_not_contains "$1/convert/pfsense-2.7.2/packages.txt" 'mwan3'
+
+	# OPNsense: two pools in one subnet, DNS over TLS, no registration of names.
+	assert_contains "$p3_dir/opnsense-26.7-kea.txt" '10.10.10.100 - 10.10.10.150 10.10.10.200 - 10.10.10.210'
+	assert_contains "$p3_dir/opnsense-26.7-default/report.txt" 'DNS domain override secure.example -> Unbound forward zone to 9.9.9.9 over TLS (dns.quad9.net).'
+	assert_contains "$p3_dir/opnsense-26.7-dnsmasq-dhcp/report.txt" 'DHCP 10.10.10.100-10.10.10.150 on opt5 -> start 100, limit 51.'
+	assert_contains "$p3_dir/opnsense-26.7-dnsmasq-dhcp/report.txt" 'DHCP 10.10.10.200-10.10.10.210 on opt5: additional range ignored'
+	assert_not_contains "$p3_dir/opnsense-26.7-dnsmasq-dhcp/report.txt" 'Kea DHCP: not converted'
+	# pfSense registers static DHCP names: the reservation reaches DNS.
+	assert_contains "$p3_dir/pfsense-2.7.2-default/report.txt" 'Unbound local data: 2 host record(s).'
+	assert_contains "$p3_dir/opnsense-26.7-default/report.txt" 'Unbound local data: 1 host record(s).'
+	assert_contains "$p3_dir/pfsense-2.7.2-dnsmasq-dns/report.txt" 'DHCP reservation name nas.lab.example -> 192.168.1.50 in local DNS.'
+	assert_not_contains "$p3_dir/opnsense-26.7-dnsmasq-dns/report.txt" 'DHCP reservation name'
+	# Static mappings reach dnsmasq DNS only where the source registered them.
+	python3 -I -c 'import json,sys; ops=json.load(open(sys.argv[1]))["ops"]; print([o["values"].get("dns") for o in ops if o.get("type")=="host" and o.get("config")=="dhcp"])' \
+		"$p3_dir/pfsense-2.7.2-dnsmasq-both/plan.json" > "$p3_dir/pf-hosts.txt"
+	python3 -I -c 'import json,sys; ops=json.load(open(sys.argv[1]))["ops"]; print([o["values"].get("dns") for o in ops if o.get("type")=="host" and o.get("config")=="dhcp"])' \
+		"$p3_dir/opnsense-26.7-dnsmasq-both/plan.json" > "$p3_dir/opn-hosts.txt"
+	assert_contains "$p3_dir/pf-hosts.txt" "['1']"
+	assert_contains "$p3_dir/opn-hosts.txt" "[None]"
+
+	# Apply the default stack (Kea + Unbound) of the pfSense source.
+	ap="$p3_dir/apply"
+	mkdir -p "$ap/root/etc/config" "$ap/save" "$ap/state"
+	cp "$FIXTURES/openwrt-defaults/network" "$FIXTURES/openwrt-defaults/dhcp" \
+		"$FIXTURES/openwrt-defaults/firewall" "$FIXTURES/openwrt-defaults/system" "$ap/root/etc/config/"
+	printf '%s\n' 'root:x:0:0:root:/root:/bin/ash' > "$ap/root/etc/passwd"
+	printf '%s\n' 'root:::0:99999:7:::' > "$ap/root/etc/shadow"
+	printf '%s\n' 'root:x:0:' > "$ap/root/etc/group"
+	cp "$p3_dir/pfsense-2.7.2-default/plan.json" "$ap/state/"
+	# shellcheck disable=SC2046 # One MAC per field.
+	write_sysfs "$ap/sys" $(cut -d'|' -f2 "$FIXTURES/openwrt-25.12.5-mixed-c-sysfs-nics.txt")
+	"$UCODE" -S -- "$FOREIGN_DIR/apply.uc" "$ap/state/plan.json" --confdir "$ap/root/etc/config" \
+		--savedir "$ap/save" --sysfs "$ap/sys" --root "$ap/root" > "$ap/run.out" 2>&1 ||
+		fail "Phase 3 applier failed"
+	[ -f "$ap/state/applied" ] || { cat "$ap/run.out" >&2; fail "Phase 3 applier did not finish"; }
+	assert_contains "$ap/run.out" 'service dnsmasq: disabled'
+	assert_contains "$ap/root/etc/kea/kea-dhcp4.conf" '"interface": "br-lan"'
+	assert_contains "$ap/root/etc/kea/kea-dhcp4.conf" '"eth5.10"'
+	assert_not_contains "$ap/root/etc/kea/kea-dhcp4.conf" '${port:'
+	[ "$(stat -c %a "$ap/root/etc/hotplug.d/iface/90-owrt-foreign-kea")" = "755" ] ||
+		fail "The Kea hotplug script must be executable"
+	assert_contains "$ap/root/etc/hotplug.d/iface/90-owrt-foreign-kea" '/etc/init.d/kea restart'
+	assert_contains "$ap/root/etc/unbound/unbound_srv.conf" 'local-data: "printer.lab.example. 300 IN A 192.168.1.60"'
+	assert_contains "$ap/root/etc/unbound/unbound_srv.conf" 'local-data: "nas.lab.example. 300 IN A 192.168.1.50"'
+	uci_show "$ap/root/etc/config" kea > "$ap/kea.out"
+	assert_contains "$ap/kea.out" "kea.dhcp4.disabled='0'"
+	uci_show "$ap/root/etc/config" unbound > "$ap/unbound.out"
+	assert_contains "$ap/unbound.out" "dhcp_link='none'"
+	assert_contains "$ap/unbound.out" "validator='1'"
+	assert_contains "$ap/unbound.out" "zone_name='corp.example.'"
+	uci_show "$ap/root/etc/config" mwan3 > "$ap/mwan3.out"
+	assert_contains "$ap/mwan3.out" "mwan3.wan.track_ip='10.0.2.2'"
+	assert_contains "$ap/mwan3.out" "mwan3.wanfailover.use_member='wan_m1_w3' 'opt9_m2_w2'"
+	assert_contains "$ap/mwan3.out" "mwan3.wanbalance.use_member='wan_m1_w3' 'opt9_m1_w2'"
+	assert_contains "$ap/mwan3.out" "mwan3.default_rule_v4.use_policy='wanfailover'"
+	assert_contains "$ap/mwan3.out" "mwan3.r_Cloudflare.dest_ip='1.1.1.1'"
+	assert_contains "$ap/mwan3.out" "mwan3.r_IOT_via_WA.src_iface='opt5'"
+	uci_show "$ap/root/etc/config" ipsec > "$ap/ipsec.out"
+	assert_contains "$ap/ipsec.out" "ipsec.r_to_opnsense.gateway='172.31.255.2'"
+	assert_contains "$ap/ipsec.out" "ipsec.r_to_opnsense.local_ip='172.31.255.1'"
+	assert_contains "$ap/ipsec.out" "ipsec.r_to_opnsense.tunnel='t_bridge_to_opnsense'"
+	assert_contains "$ap/ipsec.out" "ipsec.t_bridge_to_opnsense.remote_subnet='10.71.0.0/24'"
+	assert_contains "$ap/ipsec.out" "ipsec.p_aes256_sha256_prfsha256_modp2048.prf_algorithm='prfsha256'"
+	uci_show "$ap/root/etc/config" sqm > "$ap/sqm.out"
+	assert_contains "$ap/sqm.out" "sqm.wan.interface='eth4'"
+	assert_contains "$ap/sqm.out" "sqm.wan.download='50000'"
+	assert_contains "$ap/sqm.out" "sqm.wan.script='piece_of_cake.qos'"
+	uci_show "$ap/root/etc/config" snmpd > "$ap/snmpd.out"
+	assert_contains "$ap/snmpd.out" "snmpd.public.community='fixture-community'"
+	assert_contains "$ap/snmpd.out" "agentaddress='UDP:192.168.1.1:161'"
+	uci_show "$ap/root/etc/config" lldpd > "$ap/lldpd.out"
+	assert_contains "$ap/lldpd.out" "interface='lan' 'opt6'"
+	uci_show "$ap/root/etc/config" etherwake > "$ap/etherwake.out"
+	assert_contains "$ap/etherwake.out" "mac='52:54:00:aa:bb:01'"
+	assert_contains "$ap/etherwake.out" "interface='br-lan'"
+	uci_show "$ap/root/etc/config" system > "$ap/system.out"
+	assert_contains "$ap/system.out" "log_ip='192.168.1.60'"
+	assert_contains "$ap/system.out" "system.ntp.enable_server='1'"
+	assert_contains "$ap/system.out" "system.ntp.server='0.pool.ntp.org' '1.pool.ntp.org'"
+	assert_contains "$ap/root/etc/avahi/avahi-daemon.conf" 'allow-interfaces=br-lan,eth5.10'
+	assert_contains "$ap/root/etc/avahi/avahi-daemon.conf" 'enable-reflector=yes'
+	uci_show "$ap/root/etc/config" network > "$ap/network.out"
+	assert_contains "$ap/network.out" "network.lan.ipaddr='192.168.1.1/24' '192.168.1.231/32' '192.168.1.230/24'"
+	assert_not_contains "$ap/network.out" "network.lan.netmask"
+	assert_contains "$ap/network.out" "network.wan_vip.device='@wan'"
+	assert_contains "$ap/network.out" "network.wan_vip.ipaddr='10.0.2.100/24'"
+	uci_show "$ap/root/etc/config" dhcp > "$ap/dhcp.out"
+	assert_contains "$ap/dhcp.out" "dhcp.lan.dhcpv4='disabled'"
+	assert_contains "$ap/dhcp.out" "dhcp.lan.ra='server'"
+	uci_show "$ap/root/etc/config" firewall > "$ap/firewall.out"
+	assert_contains "$ap/firewall.out" "network='wan' 'wan6' 'wan_vip'"
+	assert_contains "$ap/firewall.out" ".name='Allow-DHCP-opt5'"
+	assert_contains "$ap/firewall.out" "firewall.@zone[0].name='ipsec'"
+	assert_contains "$ap/firewall.out" "firewall.@zone[0].subnet='10.71.0.0/24'"
+	assert_contains "$ap/firewall.out" ".name='Allow-IPsec-ESP'"
+	assert_contains "$ap/firewall.out" ".name='IPsec-no-NAT'"
+	assert_contains "$ap/firewall.out" ".name='Allow-mDNS-opt5'"
+}
+
+# The installer runs on OpenWrt's BusyBox, whose tr has no character
+# classes. Run the text helpers with the target's own applets when an
+# ImageBuilder root is available.
+run_busybox_smoke() {
+	bb_root="$(find "$BUILD_DIR/" -maxdepth 4 -type d -path '*/target-x86_64_musl/root-x86' 2>/dev/null | head -n 1)"
+	if [ -z "$bb_root" ] || [ ! -x "$bb_root/bin/busybox" ] || [ ! -e "$bb_root/lib/ld-musl-x86_64.so.1" ]; then
+		printf '%s\n' "SKIP: OpenWrt BusyBox root not built; BusyBox checks skipped" >&2
+		return 0
+	fi
+	bb_dir="$1/busybox"
+	mkdir -p "$bb_dir/bin"
+	for applet in awk sed tr sort head grep cut wc cat; do
+		printf '#!/bin/sh\nexec "%s" --library-path "%s" "%s" %s "$@"\n' "$bb_root/lib/ld-musl-x86_64.so.1" \
+			"$bb_root/lib:$bb_root/usr/lib" "$bb_root/bin/busybox" "$applet" > "$bb_dir/bin/$applet"
+		chmod 0755 "$bb_dir/bin/$applet"
+	done
+	printf '%s\n' 'echo config-1795029305.6599.xml config-1795150013.0492.xml backup.cache  config-1795149954.xml' \
+		> "$bb_dir/bin/grub-fstest"
+	printf '%s\n' '1|/dev/sdb1|vfat|a/config.xml|STICK|' '2|/dev/sdb3|vfat|foreign-config/z.xml|OWRT_CONFIG|' \
+		'3|/dev/sdb1|vfat|b/config.xml|STICK|' '4|/dev/sdb3|vfat|foreign-config/a.xml|OWRT_CONFIG|' > "$bb_dir/files"
+	chmod 0755 "$bb_dir/bin/grub-fstest"
+	printf '%s\n' '[1] igb0: Ethernet address: 52:54:00:0C:00:01' \
+		'<13>1 2026-11-20T06:26:31+02:00 fw kernel - - [meta sequenceId="1"] <6>[1] vtnet1: Ethernet address: 52:54:00:0c:00:09' \
+		> "$bb_dir/boot.log"
+	mkdir -p "$bb_dir/crypt"
+	printf '%s\n' 'cipher=AES-256-CBC' 'hash=SHA512' 'pbkdf2=100000' > "$bb_dir/crypt/headers"
+	PATH="$bb_dir/bin:$PATH" OWRT_FOREIGN_GRUB_FSTEST="$bb_dir/bin/grub-fstest" sh -eu -c '
+		. "$1"
+		foreign_disk_extract_macs "$2/boot.log"
+		foreign_disk_ufs_list /dev/null conf/backup | foreign_disk_history_names | tr "\n" " "
+		echo
+		foreign_import_owrt_config_first "$2/files" | cut -d"|" -f1,4 | tr "\n" " "
+		echo
+		FOREIGN_CRYPT_DIR="$2/crypt"
+		foreign_import_crypt_candidates
+	' sh "$FOREIGN_LIB" "$bb_dir" > "$bb_dir/out" 2>&1 || { cat "$bb_dir/out" >&2; fail "BusyBox helper run failed"; }
+	assert_contains "$bb_dir/out" 'igb0|52:54:00:0c:00:01'
+	assert_contains "$bb_dir/out" 'vtnet1|52:54:00:0c:00:09'
+	assert_contains "$bb_dir/out" '1795150013|config-1795150013.0492.xml 1795149954|config-1795149954.xml 1795029305|config-1795029305.6599.xml '
+	assert_contains "$bb_dir/out" '1|foreign-config/z.xml 2|foreign-config/a.xml 3|a/config.xml 4|b/config.xml '
+	assert_contains "$bb_dir/out" 'aes-256-cbc|sha512|100000'
+}
+
+write_inventory_c() {
+	awk -F'|' '{ print $1 "|" $2 "|" $2 "|" $3 "|/sys/devices/" $6 "|" $5 "|1" }' \
+		"$FIXTURES/openwrt-25.12.5-mixed-c-sysfs-nics.txt" > "$1"
+}
+
+run_util_smoke() {
+	util_dir="$1/util"
+	mkdir -p "$util_dir"
+	cat > "$util_dir/check.uc" <<EOF
+import { ident, unique_ident, int_in, port_list, addr_or_cidr } from '$FOREIGN_DIR/util.uc';
+let used = {};
+printf('%J\\n', [
+	ident('WAN_DHCP gateway (primary)', 15), ident('1st-group', 15), ident('!!!', 15),
+	unique_ident('wan_dhcp_gateway_group', 15, used), unique_ident('wan_dhcp_gateway_group', 15, used),
+	unique_ident('', 15, used, 'gw'),
+	int_in('10', 1, 256), int_in('0', 1, 256), int_in('x', 1, 2), int_in(300, 1, 256),
+	port_list('80,443 8000:8080'), port_list('70000'), port_list('20-10'), port_list('1;flush'),
+	addr_or_cidr('10.0.0.0/8', 'ipv4'), addr_or_cidr('10.0.0.0/8', 'ipv6'), addr_or_cidr('10.0.0.1;flush', null),
+]);
+EOF
+	"$UCODE" -S -- "$util_dir/check.uc" > "$util_dir/run.out" 2>&1 || fail "Validation helper smoke failed"
+	assert_contains "$util_dir/run.out" '[ "WAN_DHCP_gatewa", "st_group", "", "wan_dhcp_gatewa", "wan_dhcp_gate_2", "gw", 10, null, null, null, "80 443 8000-8080", null, null, null, "10.0.0.0/8", null, null ]'
 }
 
 # Every feature referenced by the package catalog must be defined, and every
@@ -668,12 +1312,17 @@ run_parser_smoke "$suite_work_dir"
 run_detect_smoke "$suite_work_dir"
 run_convert_smoke "$suite_work_dir"
 run_apply_smoke "$suite_work_dir"
+run_util_smoke "$suite_work_dir"
 run_catalog_smoke "$suite_work_dir"
 run_phase2_convert_smoke "$suite_work_dir"
 run_phase2_apply_smoke "$suite_work_dir"
 run_packages_smoke "$suite_work_dir"
 run_cli_smoke "$suite_work_dir"
 run_installer_smoke "$suite_work_dir"
+run_crypt_smoke "$suite_work_dir"
+run_disk_smoke "$suite_work_dir"
+run_phase3_dhcpdns_smoke "$suite_work_dir"
+run_busybox_smoke "$suite_work_dir"
 run_mode_switch_smoke "$suite_work_dir"
 
 printf 'Foreign configuration import smoke tests passed.\n'

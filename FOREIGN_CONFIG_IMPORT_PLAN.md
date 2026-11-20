@@ -25,7 +25,7 @@ OPTn, VLANs) without manual work wherever the evidence is strong enough.
   captive portal, and similar) beyond a report entry.
 - IPsec in the first phases.
 - Writing anything to the pfSense/OPNsense source disk.
-- Reading ZFS pools in the first phases.
+- Fetching configurations from a running firewall over the network.
 
 ## 3. Baseline analysis
 
@@ -115,8 +115,8 @@ The result is the set of physical FreeBSD ports that must be mapped.
 
 | Level | Evidence | Behavior |
 | --- | --- | --- |
-| exact | Migration bundle: MAC from `ifconfig -a` and PCI selector from `pciconf -l` (`igb0@pci0:3:0:0` is `0000:03:00.0`) | Apply after normal review |
-| inferred | Same hardware, no bundle: predicted FreeBSD name per Linux NIC (5.4, 5.5) | Show mapping, require explicit confirmation |
+| exact | Boot log of the old system on its disk (`dmesg.boot`): MAC per FreeBSD name (phase 3, item 3.2) | Apply after normal review |
+| inferred | Same hardware without a readable old disk: predicted FreeBSD name per Linux NIC (5.4, 5.5) | Show mapping, require explicit confirmation |
 | identified | User-assisted: carrier change while plugging/unplugging a cable, optional `ethtool -p` LED blink | Treated as exact for that port |
 | manual | User selection from the NIC list | Require explicit confirmation |
 
@@ -253,9 +253,13 @@ Installer integration:
 | SSH authorized keys | `/etc/dropbear/authorized_keys` | 2 |
 | Administrator and shell users | system account and LuCI login, no password | 2 |
 | Installed packages and plugins | OpenWrt equivalents in the report (`FOREIGN_PACKAGE_MAP.md`) | 2 |
-| Multi-WAN, policy routing | `mwan3` or `pbr` | 3 |
+| Multi-WAN, gateway groups, policy routing | dl12345/mwan3 (nftables) | 3 |
 | User passwords and password hashes | never imported | - |
-| Captive portal, IPsec, shaper, CARP | report only, packages recommended | - |
+| IPsec site-to-site | strongswan-swanctl UCI | 3 |
+| Uplink bandwidth limits | SQM (cake) | 3 |
+| Virtual IPs, Kea DHCPv4 | addresses, dnsmasq | 3 |
+| CARP | keepalived via openwrt-ha-feed (optional) | 3 |
+| Captive portal, queues and classes | report only | - |
 
 Phase 1 did not convert filter rules; it applied safe defaults. Since phase 2
 the rules are converted in source order (section 9, phase 2), and the default
@@ -400,18 +404,609 @@ Result (2026-11-18):
   root, and SSH became key-only only for OPNsense, whose source disallowed
   passwords.
 
-### Phase 2b: exact mapping and encrypted backups
+### Phase 3: encrypted backups, addresses, multi-WAN, IPsec, shaping, services
 
-- Migration bundle script for pfSense/OPNsense shells (`exact` mapping).
-- Encrypted backups with `openssl-util` in the installer image.
+Decisions (2026-11-19):
 
-### Phase 3: direct read and advanced routing
+- Multi-WAN uses dl12345/mwan3 from its newest branch `openwrt-25.12-beta`
+  (version 3.7_beta2, commit `60d073a`) with dl12345/luci-app-mwan3 from the
+  same branch (commit `2f2d77c`). The beta is the stable 3.6.12 line plus
+  `src_mac` rule matching and IPv6 multi-WAN (source-derived routing,
+  stateful source translation, 1:1 prefix translation, prefix-deprecation
+  failover). Stable `v3.6.12-1` stays the fallback pin.
+- Evaluation behind the decision, on OpenWrt 25.12.6 in the lab (profile
+  `mwan`: LAN plus two internet uplinks, identical mwan3-format
+  configuration and test script for both candidates):
+  - dl12345/mwan3 3.6.12 balanced 30:20 for weights 3:2, kept a destination
+    policy rule and sticky connections, failed over on tracking loss
+    (17 s with interval 2 and down 3) and on link loss, recovered in 5 s,
+    survived `fw4 reload` and reboot, and its LuCI backends answered over
+    HTTP. It runs in its own `inet mwan3` table, keeps foreign mark bits,
+    and needs no iptables.
+  - mossdef-org/mwan4 0.1.1 (release and `main`) does not route: its mwan3
+    migration leaves `member`/`policy` section types unchanged,
+    `foreach_family()` calls `call(cb, null, iface, ...)` so the callbacks
+    never run in ucode (the interface is taken as the scope argument), and
+    the code behind them then fails with an undeclared
+    `delete_iface_rules_family`. No per-interface ip rules are created. Its
+    ubus status is also broken and luci-app-mwan4 needs backend methods
+    that upstream mwan4 lacks.
+  - Code review findings for dl12345/mwan3 that the converter must
+    respect: several UCI values (bypass networks, ports, protocols,
+    weights, set names, timeouts) go into the nft batch unvalidated, one
+    bad value rejects the whole batch, names are limited to 15 characters,
+    rules have no negation, ranges, or DSCP, and `stop` flushes routing
+    tables 1-60.
+- Packages that are not in the official feeds are built by the project from
+  pinned sources with the OpenWrt SDK of the embedded release, and their
+  sources are kept for license compliance.
 
-- Detect FreeBSD installations on the target disk.
-- Read-only UFS2 support through a project-built kernel module (same pattern
-  as `packages/input-mousedev`).
-- ZFS remains a research item.
-- Multi-WAN and policy routing.
+Work items, in order. Estimates are working days including lab acceptance.
+
+**3.0 Foundation (2-3 days)**
+
+- `scripts/build-external-packages.sh`: fetch pinned source archives
+  (repository, commit, SHA-256) of dl12345/mwan3 and dl12345/luci-app-mwan3,
+  build them with SDK 25.12.6 (pattern of `build-mouse-packages.sh`), and
+  keep the source archives next to the packages (`PKG_LICENSE` GPL-2.0; the
+  repositories have no LICENSE file).
+- Catalog: `external` entries gain `source` and `build` fields; feature
+  `multiwan` lists the official dependencies and the external packages.
+- Offline bundle: an `external/` directory with the built packages and a
+  SHA-256 manifest generated at build time. The installer installs official
+  packages from the signed indexes as now and external packages with
+  `--allow-untrusted` only after checking them against the manifest.
+- Converter validation helpers for third-party configurations: names
+  `[A-Za-z0-9_]{1,15}` with deterministic shortening and de-duplication,
+  bounded integers, IP and CIDR literals, port lists and ranges.
+- Lab profile `mixed-c`: `mixed-b` plus two virtio NICs on new root ports
+  (`00:14.0` second internet uplink, `00:15.0` transit network shared by the
+  firewall VMs through a QEMU multicast socket). FreeBSD names them
+  `vtnet1` and `vtnet2`; existing names do not change.
+- Lab enrichment of both products: gateway groups (failover and weighted),
+  monitoring thresholds, default gateway group, a rule with a gateway,
+  virtual IPs (IP alias, proxy ARP, CARP on a single node), Kea DHCPv4 on
+  OPNsense, an IPsec tunnel between the two products over the transit
+  network, limiters/pipes, SNMP, LLDP, Wake-on-LAN entries, remote syslog,
+  NTP server, and mDNS reflection. New `mixed-c` fixtures; the scrubber also
+  replaces pre-shared keys and SNMP communities with dummy values.
+- Result (2026-11-20): done.
+  - `scripts/build-external-packages.sh` builds `mwan3-3.7_beta2-r1.apk`
+    (x86_64) and `luci-app-mwan3-26.999.3.7_beta2-r1.apk` with SDK 25.12.6
+    from the pinned archives (SHA-256 checked before the build) and fetches
+    `luci-app-kea-0.8.0-r1.apk` by its pinned SHA-256; the source archives
+    are kept in `build/external-packages/sources/`. The LuCI version is
+    pinned with `PKG_SRC_PREFIX=26.999` because upstream derives it from the
+    build year.
+  - The offline bundle (features wireguard, openvpn, bonding, ddns,
+    ddns-cloudflare, upnp, lldp, iperf, wol, multiwan, kea, unbound) has 129
+    packages, 15 MiB, and resolves offline against the signed indexes with
+    and without the external packages. `external/manifest.txt` lists each
+    external package with its SHA-256 and its official dependencies, which
+    the installer adds to the signed transaction.
+  - Both lab firewalls are configured as listed (lab scripts
+    `enrich-pfsense-phase3.py`, `enrich-opnsense-phase3.py`, capture with
+    `capture-phase3.sh`). The IPsec tunnel between them is established with
+    an installed CHILD_SA and LAN-to-LAN traffic (`10.70.0.1` <->
+    `10.71.0.1`) passes: `evidence/phase3-baseline/ipsec-sas.txt`. Lab
+    findings: OPNsense adds no automatic IPsec rules for Swanctl connections
+    (a pass rule for the peer on TRANSIT is needed), and pfSense names the
+    phase 2 key length field `keylen_aes`.
+  - Fixtures `*-mixed-c.xml` and the three `mixed-c` NIC inventories; the
+    converter maps all ten ports on both products.
+
+**3.1 Encrypted backups (1 day)**
+
+- pfSense: `---- BEGIN config.xml ----` envelope, base64 of
+  `openssl enc -aes-256-cbc -salt -md sha256 -pbkdf2 -iter 500000`, with the
+  fallbacks the product itself tries (10000 iterations, legacy MD5 without
+  PBKDF2). OPNsense: the same envelope with `Version`, `Cipher`, `PBKDF2`,
+  and `Hash` header lines (`OPNsense/Backup/Base.php`).
+- `openssl-util` in the installer image, hidden password prompt with
+  retries, CLI `--import-foreign-password-file FILE` (never a password on
+  the command line). Decryption happens in the private RAM workspace; the
+  password is never logged or stored.
+- Tests encrypt fixtures with every parameter set at run time; lab exports
+  of both products with a lab password.
+- Acceptance: GUI-exported encrypted backups of both products convert
+  exactly like the plaintext ones; a wrong password gives a clear message.
+- Result (2026-11-20): done.
+  - `openssl-util` is in the installer image. The installer recognises the
+    envelope, uses the OPNsense header parameters when present and otherwise
+    the pfSense order (PBKDF2 500000, 10000, legacy MD5), and accepts a
+    result only when it is pfSense/OPNsense XML. The password goes to openssl
+    through a 0600 file in the RAM workspace (`-pass file:`), which is
+    removed right after; the interactive prompt is hidden and allows five
+    attempts. CLI: `--import-foreign-password-file FILE` (first line).
+  - Smoke tests encrypt the fixtures at run time with all five parameter
+    sets, check byte-identical decryption, a CRLF password file, the wrong
+    password, a missing password file, a truncated envelope, the interactive
+    retry, and that the password appears in no output, log, or openssl
+    command line.
+  - Lab: the GUI exports of both products (lab password) decrypt and convert
+    like the plaintext configurations (`evidence/phase3-3.1/acceptance.txt`):
+    the OPNsense export decrypts byte-identically to `/conf/config.xml`; the
+    pfSense export also carries `<sshdata>` (host keys that pfSense adds to
+    every GUI backup and the converter ignores), and summary, mapping,
+    packages, plan, and report match apart from the file name and SHA-256.
+    The interactive prompt on a booted installer was checked in run C of
+    the phase 3 lab acceptance (below).
+
+**3.2 Read the configuration from the old firewall disk (4-6 days)**
+
+When OpenWrt replaces pfSense or OPNsense on the same machine, the installer
+finds the installed firewall on the local disks, reads its configuration and
+the MAC addresses of its ports without writing anything, and offers the
+import before any disk is erased. No USB media is needed.
+
+Proof of concept (2026-11-19, raw copies of the lab disks):
+
+- OPNsense 26.7 installs on UFS2 by default (GPT type `freebsd-ufs`). The
+  userspace UFS2 driver of GRUB (`grub-fstest IMAGE cp
+  '(loop0,gpt3)/conf/config.xml' DEST`) read `/conf/config.xml` (same size as
+  the live file) and `/var/log/dmesg.today`.
+- pfSense 2.7.2 installs on ZFS by default (pool `pfSense`, GPT type
+  `freebsd-zfs`; `/cf` is dataset `pfSense/ROOT/default/cf`, `/var/log` is
+  `pfSense/var/log`). GRUB 2.12, also Ubuntu's full build, does not read this
+  pool. The OpenZFS userspace tool `zdb -e -p DIR -r DATASET PATH DEST`
+  (no kernel module, no pool import) copied `conf/config.xml` and
+  `dmesg.boot`. The copy of a running system needed `-X` (rewind to the last
+  consistent transaction group); a cleanly shut down disk should not.
+- Both boot logs contain `igb0: Ethernet address: 52:54:00:0b:00:01` lines,
+  so ports map by MAC (level `exact`) from the old system's own record. This
+  replaces the planned migration bundle script.
+
+Implementation:
+
+- Detection: all local disks, including the selected target, are searched
+  for `freebsd-ufs` and `freebsd-zfs` partitions; the product is recognised
+  by `/cf/conf/config.xml` (pfSense) or `/conf/config.xml` (OPNsense) and the
+  existing `detect` step.
+- Readers in the installer image, built with the project SDK: OpenZFS
+  userspace (`zdb` with its libraries, CDDL, about 4-5 MiB; the musl build is
+  the main risk) and a userspace UFS2 reader (`grub-fstest` built for the
+  target, or the kernel `ufs` module read-only as a fallback; `CONFIG_UFS_FS`
+  is off in 25.12).
+- Read-only by construction: partitions are set read-only (`blockdev
+  --setro`) while they are read, pools are never imported, nothing is
+  mounted, and files are copied into the private RAM workspace with the
+  existing size limits.
+- Exact mapping: `Ethernet address` lines from `/var/log/dmesg.boot`
+  (pfSense) or `/var/log/dmesg.today` (OPNsense) are matched with the Linux
+  inventory; ports without such a line fall back to inference.
+- Configuration history: the newest files of `/cf/conf/backup` or
+  `/conf/backup` are offered as alternatives.
+- UI: after target selection, "pfSense 2.7.2 (host fw-lab, configuration
+  from DATE) found on /dev/sda. Import it?" before the storage and erase
+  steps; CLI `--import-foreign-disk [DEVICE]`.
+- Not supported and reported with the USB path as the alternative:
+  GELI-encrypted disks, ZFS native encryption, pools damaged beyond a `-X`
+  rewind.
+- Acceptance: installation over the cleanly shut down lab disks of both
+  products, mapping level `exact` for every port, and a plan identical to
+  the USB import of the same file.
+- Implementation (2026-11-20):
+  - `scripts/build-foreign-readers.sh` builds `grub2-fstest` (GRUB 2.12 with
+    the feed's patches and options, 347 KiB package) and `openzfs-zdb`
+    (OpenZFS 2.4.4 user space, static OpenZFS libraries, 1.25 MiB package;
+    SHA-256 of the release archive matches the signed checksum file) with
+    the SDK; both are in the installer image with `blockdev`.
+  - The installer scans `freebsd-ufs`/`freebsd-zfs` partitions once after
+    target selection, reads `/cf/conf/config.xml` or `/conf/config.xml`
+    (ZFS: `POOL/ROOT/<be>/cf` or `POOL/ROOT/<be>`, newest `<revision><time>`
+    wins), and collects `Ethernet address` lines from `dmesg.yesterday`,
+    `dmesg.today`, the system log, and `dmesg.boot`, oldest first. Lab
+    finding: OPNsense writes `dmesg.today` once a day, so it may predate the
+    last boot; the system log (`/var/log/system/latest.log`) has the boot
+    lines with a syslog prefix. Partitions are set read-only with
+    `blockdev --setro` while they are read (restored afterwards).
+  - The converter accepts `--source-macs` (port|mac); level `exact` when
+    every port matches. The interactive menu lists each found firewall as
+    the first installation type; CLI `--import-foreign-disk [DEVICE]`.
+    Non-interactive imports now require `--accept-inferred-mapping` when any
+    port is inferred (previously one `--nic-map` was enough).
+  - Configuration history: the ten newest `config-EPOCH.xml` files of
+    `conf/backup` (UFS: `grub-fstest ls`; ZFS: `zdb -vvvv -O` directory
+    listing) are offered in a menu before the import; the current
+    configuration is the default.
+  - Host check with the real readers on the cleanly shut down lab disks
+    (`evidence/phase3-3.2/host-disk-read.txt`): pfSense on ZFS read without
+    rewind, OPNsense on UFS2; with the firewall MAC addresses all ten ports
+    map `exact` on both products, and the plan operations equal those of
+    the USB import of the same file.
+
+**3.3 Writable configuration partition on the installer media (1-1.5 days)**
+
+- The hybrid ISO and the raw installer image get an extra FAT32 partition
+  (32-64 MiB, label `OWRT_CONFIG`, GPT type Microsoft basic data) with a
+  `foreign-config/` folder and a short README.
+- After the image is written (dd, Etcher, Rufus in DD mode), Windows and
+  macOS show this partition and the user copies `config.xml` into it. The
+  existing USB scan already reads FAT partitions; the installer lists this
+  folder first.
+- Already working without changes, to be documented: Ventoy (file next to
+  the ISO) and Rufus in ISO mode (FAT32 stick).
+- Acceptance: BIOS and UEFI boot unchanged in QEMU, the partition mounts in
+  Windows (VHD test) and Linux, a file placed there is found and imported,
+  and the ISO, release-gate, and checksum tooling still pass.
+- Implementation (2026-11-20): `make_config_partition_image` in
+  `scripts/common.sh` creates a 40 MiB FAT32 image (512-byte clusters,
+  label `OWRT_CONFIG`, `foreign-config/` with README files from
+  `files-media/owrt-config/`); the hybrid ISO appends it as GPT partition 3
+  (basic data type), the raw image gets it as partition 3 after the root
+  partition (`sgdisk`, backup GPT moved, verified). The raw image grows by
+  41 MiB uncompressed and 43 KiB compressed; the ISO by 40 MiB. The USB
+  scan lists `foreign-config/` files of an `OWRT_CONFIG` partition first.
+- Lab notes (2026-11-20): `blkid` reports the partition as FAT32 with label
+  `OWRT_CONFIG`, and files are placed into it with mtools. Attaching the raw
+  image as a VHD in Windows (`Mount-DiskImage`) needs administrator rights
+  ("A required privilege is not held by the client") and was not done; the
+  VHD is kept as `D:\debug\owrt_inst\owrt-config-test.vhd` for a manual
+  check. In this QEMU setup SeaBIOS boots neither the new nor the phase 2
+  ISO from `usb-storage` or a SATA disk, so the lab boots the ISO as a
+  CD-ROM and attaches the image with the files as a USB disk.
+
+**3.4 Virtual IPs and Kea (1-2 days)**
+
+- IP alias VIPs become additional addresses: CIDR `list ipaddr` on static
+  interfaces, an alias interface on the same device for DHCP/PPPoE
+  uplinks. Proxy ARP and "other" VIPs become /32 addresses or routes with a
+  report entry. CARP VIPs on a single node become plain addresses with a
+  report that high availability is not converted (see 3.9).
+- 1:1 NAT and port forwards to converted VIPs lose their manual-step note.
+- DHCP follows the source backend (decided 2026-11-20):
+  - ISC dhcpd (pfSense default) and dnsmasq (OPNsense) go to dnsmasq and
+    odhcpd without a question: native to OpenWrt, smallest, and DHCP host
+    names resolve in local DNS.
+  - When the source explicitly used Kea, the user chooses on the review
+    screen: Kea as in the source with luci-app-kea (default), Kea without
+    luci-app-kea, or dnsmasq (the report lists what dnsmasq cannot keep).
+    CLI: `--foreign-dhcp kea|dnsmasq` and `--foreign-luci-kea yes|no`.
+  - Kea sources are OPNsense Kea DHCPv4/DHCPv6 and pfSense with
+    `dhcpbackend` set to `kea`, whose pools still live in the `dhcpd`
+    sections.
+    Kea 3.0.4 is in the 25.12.6 feeds; `kea-uci` only switches the daemons,
+    so the converter writes `/etc/kea/kea-dhcp4.conf` (and `kea-dhcp6.conf`)
+    directly. This keeps what dnsmasq's UCI cannot express: several pools
+    per subnet, per-subnet and global options, reservations by client ID or
+    DUID, DHCPv6 prefix delegation pools, and a later path to `kea-hook-ha`
+    for 3.9.
+  - The generated JSON leaves `lease-database.name` unset: Kea 3.0 accepts
+    lease files only under `/var/lib/kea` (a non-default path passes
+    `kea-dhcp4 -t` but fails at start), and on OpenWrt that directory is in
+    RAM, so leases do not survive a reboot (as with dnsmasq). Provenance
+    goes into `user-context`, not JSON comments, because luci-app-kea
+    removes comments when it saves.
+  - Lab check (2026-11-19, OpenWrt 25.12.6, Kea 3.0.4, luci-app-kea 0.7.0):
+    a converter-style configuration (two pools, options, a MAC
+    reservation) served the reserved address and a pool address with the
+    options, and the luci-app-kea backend (status, services, configuration,
+    validation, leases) answered over a LuCI session. About 14.5 MiB of
+    root file system for kea-dhcp4 and luci-app-kea.
+  - Generated Kea JSON (constraints confirmed with the luci-app-kea project,
+    2026-11-19):
+    - Kea 3.0.4 checks some paths only at start (`-t` and `-T` accept them):
+      lease files outside `/var/lib/kea` and logger outputs outside
+      `/var/log/kea`. Loggers use `"output": "syslog"`: the packaged configs
+      log to `/var/log/kea`, which does not exist on OpenWrt, and the
+      luci-app-kea Overview page reads Kea messages from the system log.
+    - Every subnet carries `"interface"` with its OpenWrt device (for
+      example `br-lan` or a VLAN device), so luci-app-kea shows it on that
+      interface's tab. Device names that depend on port mapping are
+      resolved by the first-boot applier, which therefore writes the Kea
+      files (placeholder substitution in file content, `/etc/kea/` on the
+      allowlist).
+    - Provenance lives under an own key in `user-context` (not the
+      app's `luci-app-kea` key).
+    - Fixtures do not use documentation prefixes without `"interface"`;
+      luci-app-kea treats such subnets as stock examples.
+    - High availability (3.9) needs `kea-hook-ha` and
+      `kea-hook-lease-cmds`, full hook paths under `/usr/lib/kea/hooks`, and
+      peer URLs with IP addresses.
+    - Kea compares the directory part of a lease or log file name
+      literally: only a bare file name or `/var/lib/kea/NAME` starts
+      (`/var/lib/kea/sub/x`, `./x`, or `/var/lib/kea//x` pass `-t` and fail at
+      start). The converter sets no file names at all.
+    - Only `dhcp4` and `dhcp6` are enabled through kea-uci. The packaged
+      `kea-ctrl-agent.conf` fails its check until `/etc/kea/kea-api-password`
+      exists, which the init script does not create, and `kea-dhcp-ddns`
+      checks its log path at `-t` already; neither daemon is needed.
+    - odhcpd `maindhcp` stays at the default `0`, so dnsmasq and
+      luci-app-kea agree on who serves DHCPv4.
+  - With Kea: dnsmasq DHCP is disabled on the converted interfaces with
+    `dhcpv4 'disabled'` (dnsmasq then adds no `dhcp-range` there; `ignore
+    '1'` would also stop router advertisements); when the source used Kea for
+    all pools, dnsmasq gets no DHCP range at all and does not compete for
+    port 67. DNS stays on dnsmasq, odhcpd keeps router advertisements and stops serving
+    DHCPv6 where Kea serves it, and reservation host names become dnsmasq
+    host records. Names of dynamic Kea leases do not reach local DNS
+    (reported; a lease-to-hosts sync is a possible follow-up: the 25.12
+    feeds have no Kea run-script hook, and dnsmasq accepts no DDNS updates).
+  - The import report says that dnsmasq still serves DNS and odhcpd router
+    advertisements: luci-app-kea 0.7.0 lists both as "Potential Conflicts"
+    with Stop buttons, and stopping dnsmasq there removes DNS. The pinned
+    luci-app-kea 0.8.0 shows what each service still serves and asks before
+    stopping it, so the report line stays short.
+  - Router advertisement flags for clients that use Kea DHCPv6 next to
+    odhcpd are verified in the lab before DHCPv6 is converted to Kea.
+- DNS role (decided 2026-11-20): both products resolve with
+  Unbound by default, recursively and, on pfSense, with DNSSEC (both lab
+  configurations; OPNsense 26.7 runs dnsmasq on port 53053 for DHCP only).
+  Today the converter writes dnsmasq, which forwards instead of resolving.
+  - Source DNS is dnsmasq (DNS Forwarder): dnsmasq, no question.
+  - Source DNS is Unbound: the user chooses Unbound as in the source
+    (`unbound-daemon`, `luci-app-unbound`; recursion, DNSSEC, host overrides
+    as local data, domain overrides and DNS over TLS as forward zones) or
+    dnsmasq (forwarder, the report lists what changes).
+  - Resulting stacks: dnsmasq for DHCP and DNS (OpenWrt default); Kea DHCP
+    with dnsmasq DNS; dnsmasq DHCP with Unbound DNS (OpenWrt's
+    `dhcp_link 'dnsmasq'`, the OPNsense 26 layout); Kea DHCP with Unbound
+    DNS (dnsmasq disabled).
+  - DHCP host names reach DNS only where the source registered them
+    (`regdhcp`/`regdhcpstatic`; off by default in both products). With Kea
+    this needs a lease-to-DNS sync (not in the 25.12 feeds), otherwise it is
+    reported.
+- Packages for Kea imports: `kea-dhcp4` and/or `kea-dhcp6`, `kea-uci`,
+  `kea-lfc`
+  (about 7.4 MiB of packages with dependencies), added to the offline
+  bundle. woffko/luci-app-kea (alpha) as an external package, installed
+  when the user keeps the default choice, pinned by version and SHA-256:
+  v0.8.0 (`luci-app-kea-0.8.0-r1.apk`, SHA-256
+  `63787ff157b5508bc9537a718b9927c9f2046f66c493324fee6dc095a146c19b`,
+  published 2026-11-20).
+  The installer does not use the `luci.kea` ubus API; its replies change
+  between 0.x versions.
+- Acceptance: VIPs answer on the migrated system; a Kea source keeps
+  serving its pools and reservations with Kea, a dnsmasq/ISC source with
+  dnsmasq.
+- Implementation (2026-11-20, `dhcpdns.uc`, VIPs in `translate.uc`):
+  - VIPs: static interfaces get CIDR `list ipaddr`; DHCP/PPPoE uplinks an
+    alias interface (`device '@wan'`) in the uplink zone; proxy ARP and
+    "other" /32 VIPs become addresses (networks are reported); CARP VIPs
+    plain addresses with a report. 1:1 NAT on a converted VIP is reported
+    as converted.
+  - Stacks: summary fields `dhcp_source`, `dhcp_backend`, `luci_kea`,
+    `dns_source`, `dns_backend`; converter options `--dhcp`, `--luci-kea`,
+    `--dns`; installer review entries and CLI `--foreign-dhcp`,
+    `--foreign-luci-kea`, `--foreign-dns`. Kea writes
+    `/etc/kea/kea-dhcp4.conf` (device placeholders resolved by the
+    first-boot applier, which now substitutes them in file content) and
+    enables `kea.dhcp4`; dnsmasq gets `dhcpv4 'disabled'` (with IPv6) or
+    `ignore '1'` per interface. Unbound gets `ub_main` settings, forward
+    zones (DoT with `tls_index`/`tls_port`), and host records as local data
+    in `/etc/unbound/unbound_srv.conf`; dnsmasq moves to port 1053 when it
+    must answer for DHCP names (source registered them), to port 0
+    otherwise, and is disabled (new plan operation `service`) with Kea.
+  - The catalog splits `kea` (packages) and `kea-luci` (luci-app-kea).
+
+**3.5 Multi-WAN with dl12345/mwan3 (3-4 days)**
+
+- Gateways (`gateways/gateway_item`, `OPNsense/Gateways/gateway_item`) used
+  by a group, a default gateway, or a rule become mwan3 `interface`
+  sections named after the OpenWrt interface: `track_ip` from the monitor
+  address (or the gateway address; `track_gateway` for dynamic and PPP
+  gateways), `family`, interval converted from milliseconds, and
+  `check_quality` with failure/recovery latency and loss when the group
+  trigger uses loss or latency. Disabled monitoring is reported.
+- Gateway groups become policies: tier becomes member metric, gateway
+  weight becomes member weight.
+- The default IPv4/IPv6 gateway group becomes the default rules.
+- Filter rules with a `gateway` become mwan3 rules ahead of the defaults:
+  `src_iface` of the rule's interface, source and destination addresses,
+  protocol, and ports, using a policy with `last_resort default` (the
+  pfSense fallback) or `unreachable` when "skip rules when gateway is down"
+  is set. Aliases become mwan3 `ipset` sections or expanded lists.
+- IPv6 gateway groups use the beta IPv6 options only after they pass lab
+  acceptance; until then IPv6 groups are reported.
+- Acceptance on `mixed-c`: failover group switches on upstream failure and
+  on link loss and switches back, weighted group distributes by weight, a
+  rule pins traffic to its gateway, behaviour after reboot and
+  `fw4 reload`, LuCI pages load. Watch upstream issue #35 (missing
+  unreachable rule at boot).
+- Implementation (2026-11-20, `mwan.uc`): pfSense `gateway_group` items
+  (`GW|tier|vip`) and OPNsense `item`/`itemN` tiers; monitoring, weights,
+  priorities, quality thresholds, `defaultgw4`, OPNsense
+  `gw_switch_default` (policy by priority), `skip_rules_gw_down`, and
+  `lb_use_sticky` are read. fw.uc hands pass rules with a gateway to mwan3
+  (addresses and ports already expanded; mwan3 sets live in another nft
+  table, so aliases are written as address lists) and keeps the filtering
+  rule. The applier clears the package's example sections.
+
+**3.6 IPsec site-to-site (3-4 days)**
+
+- pfSense `ipsec/phase1` and `phase2`, OPNsense legacy IPsec and Swanctl
+  connections, children, locals, remotes, and pre-shared keys become
+  strongswan-swanctl UCI (`/etc/config/ipsec`): `remote` (gateway,
+  identifiers, PSK or certificates, IKE version, DPD, MOBIKE,
+  fragmentation), `tunnel` (local and remote subnets, start/close actions,
+  rekey), and `crypto_proposal` (encryption, integrity, DH group, PRF).
+  Route-based (VTI) tunnels use `if_id` and an XFRM interface.
+- Firewall: a zone for the remote subnets with the rules of the source
+  `IPsec` interface, the implicit UDP 500/4500 and ESP rules on uplinks, and
+  no-NAT for local-to-remote traffic.
+- Mobile clients with EAP are reported (their secrets are user passwords).
+- Packages: `strongswan-swanctl` and only the charon plugins the converted
+  proposals need, added to the offline bundle.
+- Acceptance: a tunnel between pfSense and OPNsense over the transit
+  network re-establishes after one side is migrated, and LAN-to-LAN
+  traffic passes.
+- Implementation (2026-11-20, `ipsec.uc`): pfSense phase 1/2 (and OPNsense
+  legacy IPsec) and OPNsense Swanctl connections with their pre-shared keys;
+  proposals in strongSwan keywords; tunnels with traffic selectors
+  (interface networks resolved). Lab finding: the swanctl init script writes
+  the pre-shared key unquoted, so the converter writes it as `0x` hex. The
+  firewall zone `ipsec` matches the remote subnets and is declared first;
+  rules of the source `enc0` interface apply to it. Packages:
+  `strongswan-swanctl`, `strongswan-charon`, `strongswan-mod-openssl`,
+  kernel-netlink, socket-default, random, updown, the SHA-2/GCM/ChaCha
+  kernel modules, and `luci-app-strongswan-swanctl`.
+
+**3.7 Traffic shaping (1-2 days)**
+
+- Only uplink bandwidth is converted: pfSense limiters and ALTQ root queues
+  on uplinks, OPNsense pipes used by uplink rules become an SQM queue
+  (`cake`, `piece_of_cake.qos`) with the source download/upload rates.
+  Queues, classes, and per-host limiters are reported; cake-autorate-rs is
+  recommended for variable links.
+- Packages: `sqm-scripts`, `luci-app-sqm`, `kmod-sched-cake`. sqm-scripts
+  1.7.2 depends on `iptables` and `iptables-mod-ipopt` (open question).
+- Acceptance: `tc` shows cake with the converted rates on the uplink.
+- Implementation (2026-11-20, `shaper.uc`): limiter direction follows the
+  interface (in on an internal interface = upload, in on an uplink =
+  download); ALTQ root queues on uplinks are upload, on internal
+  interfaces download for the primary uplink. One `sqm` queue per uplink
+  (device placeholder; `pppoe-<if>` for PPPoE). The open question is
+  answered: sqm-scripts 1.7.2 hard-depends on `iptables` and
+  `iptables-mod-ipopt`; they are installed with it, and `piece_of_cake.qos`
+  does not use them. `cake-autorate-rs` moved to its own recommended
+  feature `autorate`.
+
+**3.8 Simple services (2 days)**
+
+- SNMP (pfSense `snmpd`, OPNsense `os-net-snmp`) to snmpd UCI: read-only
+  community, location, contact, bind address and port.
+- LLDP (pfSense `lldpd`/`LADVD`, OPNsense `os-lldpd`) to lldpd interfaces.
+- Wake-on-LAN entries to etherwake targets for `luci-app-wol`.
+- Remote syslog servers to `system.log_ip`, `log_port`, `log_proto`.
+- NTP server interfaces to `system.ntp.enable_server` and its interface.
+- mDNS reflection (pfSense Avahi, OPNsense `os-mdns-repeater`) to Avahi
+  `enable-reflector` with the allowed interfaces.
+- Each converted item moves from `package` to `converted` in the catalog.
+- Implementation (2026-11-20, `svc.uc`): SNMP to snmpd (`com2sec`
+  public/public6, `agent` address, `system`), LLDP to lldpd (`interface`
+  list and protocol switches), WoL entries to etherwake targets (one send
+  interface), the first plain UDP/TCP syslog server to `system.log_*`, NTP
+  server to `system.ntp.enable_server` (`interface` only when one interface
+  is listed), mDNS reflection to `/etc/avahi/avahi-daemon.conf` with
+  `allow-interfaces` (device placeholders) and an mDNS input rule per
+  reflected zone. Values written to daemon files are validated (community
+  as a single word, no control characters or quotes).
+
+**Phase 3 lab acceptance (2026-11-20)**
+
+Evidence under `/mnt/wsl/owrt-lab/evidence/phase3-*`. The installer ISO is
+booted as a CD-ROM on the migrate VMs, which have the MAC addresses of the
+firewall they replace and an overlay on that firewall's cleanly shut down
+disk (`media/phase3-disks/*-clean.qcow2`); the installer is driven over the
+serial console by `lab/bin/phase3-install.py`, and the migrated router is
+probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
+
+- Run A, pfSense on ZFS, default choices (Kea with luci-app-kea, Unbound),
+  `evidence/phase3-run-a/`: the installer offered "Import pfSense on
+  /dev/sda (host fw-lab, saved ...)" first, read the disk without a rewind,
+  mapped all ten ports `exact` (`OWRT_INSTALLER_FOREIGN_MAPPING=exact:0`),
+  installed every package including mwan3, luci-app-mwan3, and
+  luci-app-kea with nothing pending, and `fw4 check` passed.
+  - VIPs: `br-lan` carries `192.168.1.230/24` and `192.168.1.231/32`, the
+    WAN alias `10.0.2.100/24`; both LAN VIPs answer a LAN client.
+  - Kea: a LAN client got `192.168.1.100` from the pool and the reserved
+    `192.168.1.50` for `52:54:00:aa:bb:01` (LAN NIC cut off from the lab's
+    user-mode DHCP); dnsmasq disabled and not running; `luci.kea` on ubus.
+    Finding: Kea started before netifd created `br-lan` and exited
+    ("interface name br-lan ... is not present"); the import now installs
+    `/etc/hotplug.d/iface/90-owrt-foreign-kea`, which starts Kea again on
+    `ifup`; verified across a reboot.
+  - Unbound: host override `printer.lab.example`, registered static name
+    `nas.lab.example`, and recursion resolve; DNSSEC validator on.
+  - mwan3: weights 3:2 gave 30:20 connections to `1.1.1.1`; the rule with
+    gateway `WAN2_DHCP` pinned `1.0.0.1` to WAN2 (12/12); default traffic
+    used WAN; WAN link loss and an upstream failure (probe replies dropped,
+    detected in 8 s) moved default traffic to WAN2 (12/12) and back after
+    recovery (3 s); unchanged after `fw4 reload` (18:12, pin 8/8) and after
+    a reboot; LuCI mwan3 page and `mwan3` ubus object answer.
+  - IPsec: the migrated pfSense side re-established the tunnel with the
+    original OPNsense (IKE ESTABLISHED, CHILD_SA INSTALLED) and
+    `10.70.0.1` -> `10.71.0.1` passes, also after a reboot.
+  - SQM: `tc` shows CAKE `bandwidth 10Mbit` on the WAN device and
+    `50Mbit` on its ingress IFB.
+  - Services: snmpd on `192.168.1.1:161` with the source community and
+    location, lldpd on `br-lan` and `bond0`, the WoL target wakes with
+    etherwake, logd forwards to `192.168.1.60:514`, sysntpd serves time to
+    a LAN client, Avahi runs with the reflector on `br-lan,eth5.10`; LuCI
+    pages of Kea, Unbound, strongSwan, SQM, LLDP, and WoL load.
+
+- Run B, OPNsense on UFS2, review choices "Kea without luci-app-kea" and
+  "dnsmasq" DNS, `evidence/phase3-run-b/`: the configuration version menu
+  listed the saved configurations, all ten ports mapped `exact`, nothing
+  pending; luci-app-kea and Unbound not installed. Kea (started by the new
+  hotplug script) served `192.168.1.100` and the reservation
+  `192.168.1.50` while dnsmasq answered DNS only (host override resolves;
+  `nas` does not, because OPNsense did not register static names). The
+  migrated OPNsense side re-established IPsec with the original pfSense,
+  `10.71.0.1` -> `10.70.0.1` passes. VIPs, SQM (10/50 Mbit), SNMP on all
+  addresses, LLDP, WoL, syslog, NTP, and Avahi as in run A. mwan3: the
+  Quad1 rule pinned 12/12 to WAN2 and default traffic used WAN; OPNsense
+  enables sticky connections (`lb_use_sticky`), so the balancing rule kept
+  one client on one uplink (49/0), while 20 client addresses split 12:8.
+- Run C, OPNsense backup encrypted by the product's GUI on the
+  `OWRT_CONFIG` partition of a written image (attached as a USB disk),
+  review choice "dnsmasq" DHCP with Unbound kept, `evidence/phase3-run-c/`:
+  the USB list showed `config-phase3-encrypted.xml [/dev/sdb3 vfat
+  OWRT_CONFIG]`, a wrong password gave "The password is wrong, or the backup
+  is damaged. Attempt 1 of 5 failed.", the right one decrypted it, and the
+  report names the source as `/dev/sdb3 (OWRT_CONFIG) ::
+  /foreign-config/config-phase3-encrypted.xml (encrypted)`. Mapping
+  `inferred` (no boot log on USB), all ports correct. Unbound answers on
+  port 53 (host override, recursion), dnsmasq runs with `port '0'` for DHCP
+  only (`dhcp_link 'none'`: OPNsense did not register names); Kea not
+  installed. dnsmasq served `192.168.1.125` from the pool and the
+  reservation `192.168.1.50` (`nas`); in the lab dnsmasq must be restarted
+  while the LAN NIC is cut off, because it refuses to serve a segment with
+  another DHCP server (the QEMU user network). IPsec re-established.
+  Finding: the installer image has no `stty`, so the line-mode password
+  prompt echoed the input on the serial console; the UI now falls back to
+  BusyBox ash `read -s` (checked under a pseudo terminal).
+- Run D, pfSense on ZFS, review choices "dnsmasq" for DHCP and DNS (the
+  OpenWrt default stack), `evidence/phase3-run-d/`: all ports `exact`,
+  Kea and Unbound not installed, dnsmasq serves DHCP (`192.168.1.125`,
+  reservation `192.168.1.50`, 12 h default lease) and DNS with the domain
+  override and upstream server; IPsec, VIPs, SQM, mwan3 (30:20, pin 12/12,
+  default 12/0), and the services as in run A. Finding: pfSense registers
+  static mappings in DNS (`regdhcpstatic`), but dnsmasq adds a static host
+  name only while the host holds a lease; the converter now sets
+  `dns '1'` on static leases when the source registered them, and
+  `nas.lab.example` resolved after that change.
+- Finding from run B (first attempt): OpenWrt's BusyBox `tr` has no
+  character classes (`[:upper:]`, `[:blank:]` are taken literally), which
+  broke the configuration history listing on UFS and would have broken the
+  lower-casing of OPNsense encryption headers. The installer uses `awk`
+  instead, and the smoke suite runs these helpers with the ImageBuilder's
+  BusyBox when it is available.
+
+- Image size: the hybrid ISO grows from 59,457,536 bytes (phase 2) to
+  114,159,616 bytes (40 MiB `OWRT_CONFIG` partition, about 13 MB of
+  installer root file system), the raw `openwrt-x86-64-installer.img.gz`
+  from 56,372,601 to 69,157,578 bytes. The offline bundle now holds 201
+  packages (18 MiB) for the features wireguard, openvpn, bonding, ddns,
+  ddns-cloudflare, upnp, lldp, iperf, wol, multiwan, kea, kea-luci,
+  unbound, ipsec, shaper, snmp, and mdns.
+- Not done: attaching the image as a VHD in Windows needs administrator
+  rights (see 3.3); 3.9 (CARP) is out of scope for this phase.
+
+**3.9 CARP and high availability (optional, 4-6 days)**
+
+- Only when both cluster members are migrated together, because CARP and
+  VRRP do not interoperate. CARP VIPs become keepalived VRRP instances
+  through woffko/openwrt-ha-feed (`ha-cluster` orchestration, `owsync`
+  configuration sync, `lease-sync`): VHID to `virtual_router_id`,
+  advskew/advbase to priority and advertisement interval. pfsync state
+  sync maps to conntrackd at best.
+- Needs a two-node lab. Scope decision required before work starts.
+
+Cross-cutting for every item: report sections for the new objects, strict
+validation of every value written to third-party configurations, smoke
+tests with lab fixtures, regenerated `FOREIGN_PACKAGE_MAP.md`, README
+updates, lab acceptance recorded here, and one commit at the end of the
+phase (push only on request).
+
+Total without 3.9: about 20-25 working days.
+
+### Phase 4: later
+
+- Encrypted FreeBSD disks (GELI, ZFS native encryption), if needed.
+- Out of scope: fetching a configuration from a running firewall over the
+  network, and a migration bundle script for the firewall shell (3.2 covers
+  the same machine; new hardware uses the USB path).
 
 ## 10. Test lab
 
@@ -493,5 +1088,15 @@ Result (2026-11-18):
   builds ucode, libubox, and uci from the commits pinned in OpenWrt 25.12.5
   (SHA-256 verified) into `build/host-tools/ucode`.
 - Whether lab scripts belong in the repository (`tests/lab/`) or stay local.
-- Installer image size budget for `openssl-util`.
+- Installer image size budget for `openssl-util`: accepted in phase 3
+  (the installer image includes it for encrypted backups).
 - Minimum supported product versions.
+- External packages: decided for phase 3: unsigned project builds are
+  installed after a SHA-256 check against the bundle manifest; signing them
+  with a project key remains an option.
+- dl12345/mwan3 3.7 beta versus stable 3.6.12: the beta passed the phase 3
+  acceptance (failover, weights, pinning, `fw4 reload`, reboot); upstream
+  issue #35 did not reproduce, so the beta pin stays.
+- SQM: decided: the `iptables` dependency of sqm-scripts 1.7.2 is accepted;
+  `fw4 check` passed with it installed on all four lab runs.
+- High availability (3.9): out of scope for phase 3.
