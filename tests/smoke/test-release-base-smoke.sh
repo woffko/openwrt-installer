@@ -32,7 +32,8 @@ assert_not_contains() {
 assert_contains "$COMMON" "OPENWRT_VERSION=\"\${OPENWRT_VERSION:-25.12.6}\""
 assert_contains "$COMMON" 'IMAGEBUILDER_SHA256_25_12_6="a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b"'
 assert_contains "$DOWNLOAD" "25.12.6) expected=\"\$IMAGEBUILDER_SHA256_25_12_6\""
-assert_contains "$MOUSE_BUILD" 'SDK_SHA256="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"'
+assert_contains "$PROJECT_DIR/scripts/common.sh" 'SDK_SHA256="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"'
+assert_contains "$MOUSE_BUILD" 'ensure_sdk'
 assert_contains "$MOUSEDEV_PACKAGE" 'PKG_VERSION:=6.12.112'
 assert_contains "$GRUB_CONFIG" 'menuentry "OpenWrt x86 Installer"'
 assert_contains "$GRUB_CONFIG" 'menuentry "Boot installed OpenWrt from local disk"'

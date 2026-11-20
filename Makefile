@@ -1,6 +1,6 @@
 SHELLCHECK ?= $(if $(wildcard build/host-tools/usr/bin/shellcheck),build/host-tools/usr/bin/shellcheck,shellcheck)
 
-.PHONY: all download target installer iso iso-host-tools mouse-packages clean test smoke build-env-smoke release-base-smoke ui-smoke console-broker-smoke custom-build-smoke config-import-smoke foreign-import-smoke ucode-host storage-rescue-smoke storage-profile-smoke storage-qemu-smoke storage-device-qemu-smoke safe-upgrade-qemu-smoke standard-upgrade-qemu-smoke rescue-qemu-smoke config-import-qemu-smoke custom-build-qemu-smoke serial-qemu-smoke graphics-qemu-smoke local-mouse-smoke hardware-report-smoke online-install-smoke online-install-qemu-smoke local-disk-boot-smoke mouse-qemu-smoke install-flow-smoke iso-smoke vga-smoke install-smoke freeze-candidate release-gate release-gate-smoke shellcheck syntax-check
+.PHONY: all download target installer iso iso-host-tools mouse-packages foreign-readers clean test smoke build-env-smoke release-base-smoke ui-smoke console-broker-smoke custom-build-smoke config-import-smoke foreign-import-smoke ucode-host storage-rescue-smoke storage-profile-smoke storage-qemu-smoke storage-device-qemu-smoke safe-upgrade-qemu-smoke standard-upgrade-qemu-smoke rescue-qemu-smoke config-import-qemu-smoke custom-build-qemu-smoke serial-qemu-smoke graphics-qemu-smoke local-mouse-smoke hardware-report-smoke online-install-smoke online-install-qemu-smoke local-disk-boot-smoke mouse-qemu-smoke install-flow-smoke iso-smoke vga-smoke install-smoke freeze-candidate release-gate release-gate-smoke shellcheck syntax-check
 
 all: target installer
 
@@ -10,7 +10,7 @@ download:
 target:
 	./scripts/build-target.sh
 
-installer: mouse-packages
+installer: mouse-packages foreign-readers
 	./scripts/build-installer.sh
 
 iso: installer
@@ -21,6 +21,9 @@ iso-host-tools:
 
 mouse-packages: target iso-host-tools
 	./scripts/build-mouse-packages.sh
+
+foreign-readers: target
+	./scripts/build-foreign-readers.sh
 
 test:
 	./scripts/test-qemu-uefi.sh

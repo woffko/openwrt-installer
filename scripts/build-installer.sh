@@ -28,6 +28,7 @@ target_version="$(sed -n '1p' "$target_version_file")"
 [ "$target_version" = "$OPENWRT_VERSION" ] ||
 	die "Target image is OpenWrt $target_version, expected $OPENWRT_VERSION. Run: make target"
 
+"$PROJECT_DIR/scripts/build-external-packages.sh"
 "$PROJECT_DIR/scripts/build-foreign-bundle.sh"
 
 log "Embedding target payload"
@@ -85,6 +86,8 @@ make -C "$IMAGEBUILDER_DIR" image \
 
 artifact="$(find_imagebuilder_artifact)"
 cp "$artifact" "$OUTPUT_DIR/openwrt-x86-64-installer.img.gz"
+log "Adding the $CONFIG_PARTITION_LABEL partition to the installer image"
+append_config_partition "$OUTPUT_DIR/openwrt-x86-64-installer.img.gz"
 write_sidecar_checksum "$OUTPUT_DIR/openwrt-x86-64-installer.img.gz"
 update_output_checksums
 

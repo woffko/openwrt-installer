@@ -11,6 +11,9 @@
 # Output: files-installer/usr/share/owrt-installer/foreign-packages/
 #   <feed>/packages.adb      official signed index of that feed
 #   <feed>/*.apk             packages needed by the bundled features
+#   external/*.apk           project-built or pinned packages from outside
+#                            the official feeds (scripts/build-external-packages.sh)
+#   external/manifest.txt    name|file|sha256|official dependencies
 #   bundle.txt               "openwrt_version=..." and "feature=..." lines
 
 set -eu
@@ -56,6 +59,62 @@ for feature in catalog["bundle"]:
 print(" ".join(sorted(names)))
 EOF
 )"
+
+externals="$(python3 -I - "$catalog" <<'EOF'
+import json
+import sys
+
+catalog = json.load(open(sys.argv[1]))
+names = set()
+for feature in catalog["bundle"]:
+    for name in catalog["features"][feature].get("external", []):
+        if not catalog["external"].get(name, {}).get("build"):
+            raise SystemExit(f"bundled external {name} has no build or release pin")
+        names.add(name)
+print(" ".join(sorted(names)))
+EOF
+)"
+
+ext_src="$BUILD_DIR/external-packages"
+ext_deps=""
+if [ -n "$externals" ]; then
+	[ -s "$ext_src/manifest.txt" ] ||
+		die "External packages are missing. Run: scripts/build-external-packages.sh"
+	for name in $externals; do
+		grep -q "^$name|" "$ext_src/manifest.txt" ||
+			die "External package $name is not in $ext_src/manifest.txt"
+	done
+	# Official dependencies of each external package, from its metadata.
+	ext_deps_dir="$BUILD_DIR/foreign-bundle-extdeps"
+	rm -rf "$ext_deps_dir"
+	mkdir -p "$ext_deps_dir"
+	for name in $externals; do
+		file="$(awk -F'|' -v n="$name" '$1 == n { print $2 }' "$ext_src/manifest.txt")"
+		"$IMAGEBUILDER_DIR/staging_dir/host/bin/apk" adbdump "$ext_src/$file" | python3 -I -c '
+import re
+import sys
+
+externals = set(sys.argv[1].split())
+deps = set()
+in_depends = False
+for line in sys.stdin:
+    if re.match(r"^  depends:", line):
+        in_depends = True
+        continue
+    if in_depends:
+        m = re.match(r"^    - (\S+)", line)
+        if not m:
+            in_depends = False
+            continue
+        dep = re.split(r"[<>=~]", m.group(1))[0]
+        if dep and dep not in externals:
+            deps.add(dep)
+print(" ".join(sorted(deps)))
+' "$externals" > "$ext_deps_dir/$name"
+		ext_deps="$ext_deps $(cat "$ext_deps_dir/$name")"
+	done
+	packages="$(printf '%s %s\n' "$packages" "$ext_deps" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')"
+fi
 
 index="$(available_packages_file)"
 for pkg in $packages; do
@@ -109,9 +168,24 @@ while read -r url; do
 	cp "$work/fetch/$file" "$dest/$feed/$file"
 done < "$work/urls.txt"
 
+if [ -n "$externals" ]; then
+	mkdir -p "$dest/external"
+	: > "$dest/external/manifest.txt"
+	for name in $externals; do
+		file="$(awk -F'|' -v n="$name" '$1 == n { print $2 }' "$ext_src/manifest.txt")"
+		digest="$(awk -F'|' -v n="$name" '$1 == n { print $3 }' "$ext_src/manifest.txt")"
+		printf '%s  %s\n' "$digest" "$ext_src/$file" | sha256sum -c - >/dev/null ||
+			die "External package checksum mismatch: $file"
+		cp "$ext_src/$file" "$dest/external/$file"
+		printf '%s|%s|%s|%s\n' "$name" "$file" "$digest" "$(cat "$ext_deps_dir/$name")" \
+			>> "$dest/external/manifest.txt"
+	done
+fi
+
 # Prove that the bundle resolves offline against the signed indexes.
 repos=""
 for adb in "$dest"/*/packages.adb; do
+	[ "$adb" != "$dest/external/packages.adb" ] || continue
 	repos="$repos --repository $adb"
 done
 rm -rf "$work/verify"
@@ -123,6 +197,13 @@ mkdir -p "$work/verify"
 	--repositories-file /dev/null $repos --network=no --cache=no \
 	add --usermode --simulate $packages > "$work/verify.log" 2>&1 ||
 	die "The offline package bundle does not resolve: $(tail -n 3 "$work/verify.log")"
+if [ -n "$externals" ]; then
+	# shellcheck disable=SC2086
+	"$apk_bin" --root "$work/verify" --keys-dir "$keys_dir" --no-logfile \
+		--repositories-file /dev/null $repos --network=no --cache=no --allow-untrusted \
+		add --usermode --simulate $packages "$dest"/external/*.apk > "$work/verify-external.log" 2>&1 ||
+		die "External packages do not resolve offline: $(tail -n 3 "$work/verify-external.log")"
+fi
 
 {
 	printf 'openwrt_version=%s\n' "$OPENWRT_VERSION"

@@ -28,9 +28,13 @@ blkid
 lsblk
 block-mount
 blkdiscard
+blockdev
+grub2-fstest
+openzfs-zdb
 gzip
 ca-bundle
 curl
+openssl-util
 usign
 ppp
 ppp-mod-pppoe

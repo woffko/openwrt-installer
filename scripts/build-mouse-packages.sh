@@ -5,32 +5,12 @@ set -eu
 # shellcheck source=scripts/common.sh
 . "$(dirname "$0")/common.sh"
 
-SDK_NAME="openwrt-sdk-${OPENWRT_VERSION}-x86-64_gcc-14.3.0_musl.Linux-x86_64"
-SDK_ARCHIVE="$BUILD_DIR/cache/$SDK_NAME.tar.zst"
-SDK_DIR="$BUILD_DIR/$SDK_NAME"
-SDK_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/x86/64/$SDK_NAME.tar.zst"
-SDK_SHA256="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"
 CUSTOM_PACKAGE_DIR="$BUILD_DIR/custom-packages"
 IMAGEBUILDER_PACKAGE_DIR="$IMAGEBUILDER_DIR/packages"
-ZSTD="$BUILD_DIR/host-tools/usr/bin/zstd"
 
-require_cmd curl
-require_cmd sha256sum
-require_cmd tar
-[ -x "$ZSTD" ] || die "Local zstd is missing. Run: make iso-host-tools"
 ensure_imagebuilder
-mkdir -p "$BUILD_DIR/cache" "$CUSTOM_PACKAGE_DIR" "$IMAGEBUILDER_PACKAGE_DIR"
-
-if [ ! -s "$SDK_ARCHIVE" ]; then
-	log "Downloading OpenWrt SDK $OPENWRT_VERSION"
-	curl -fL --continue-at - "$SDK_URL" -o "$SDK_ARCHIVE"
-fi
-printf '%s  %s\n' "$SDK_SHA256" "$SDK_ARCHIVE" | sha256sum -c -
-
-if [ ! -f "$SDK_DIR/Makefile" ]; then
-	log "Extracting OpenWrt SDK"
-	tar -I "$ZSTD" -xf "$SDK_ARCHIVE" -C "$BUILD_DIR"
-fi
+ensure_sdk
+mkdir -p "$CUSTOM_PACKAGE_DIR" "$IMAGEBUILDER_PACKAGE_DIR"
 
 log "Synchronizing pinned SDK feeds"
 (

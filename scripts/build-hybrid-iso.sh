@@ -170,6 +170,9 @@ log "Creating EFI boot image"
 "$ib_host/bin/mcopy" -i "$iso_root/boot/grub/isoboot.img" \
 	"$iso_root/efi/boot/bootx64.efi" ::/efi/boot/bootx64.efi
 
+log "Creating the $CONFIG_PARTITION_LABEL partition image"
+make_config_partition_image "$work_dir/owrt-config.img"
+
 log "Building BIOS/UEFI hybrid ISO"
 run_xorrisofs \
 	-R \
@@ -180,6 +183,7 @@ run_xorrisofs \
 	-partition_offset 16 \
 	--mbr-force-bootable \
 	-append_partition 2 0xef "$iso_root/boot/grub/isoboot.img" \
+	-append_partition 3 "$CONFIG_PARTITION_GPT_TYPE" "$work_dir/owrt-config.img" \
 	-appended_part_as_gpt \
 	-no-pad \
 	-b boot/grub/eltorito.img \
