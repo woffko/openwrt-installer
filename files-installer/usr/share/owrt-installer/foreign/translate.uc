@@ -9,11 +9,16 @@
 'use strict';
 
 import {
-	is_ipv4, is_ipv6, ip2int, netmask, network_of, in_subnet, valid_hostname, valid_domain
+	is_ipv4, is_ipv6, ip2int, int2ip, netmask, network_of, in_subnet, valid_hostname, valid_domain, unique_ident
 } from './util.uc';
 import * as fw from './fw.uc';
 import * as vpn from './vpn.uc';
 import * as services from './services.uc';
+import * as dhcpdns from './dhcpdns.uc';
+import * as mwan from './mwan.uc';
+import * as ipsec from './ipsec.uc';
+import * as shaper from './shaper.uc';
+import * as svc from './svc.uc';
 
 const LAGG_POLICY = {
 	failover: 'active-backup', lacp: '802.3ad', loadbalance: 'balance-xor',
@@ -43,6 +48,12 @@ function make_ctx(model, mapping, opts) {
 		packages_report: [], netdevs: {}, netdev_order: [],
 		anti_lockout: model.anti_lockout,
 	};
+
+	// IPv6 client interfaces and virtual IP aliases belong to their parent
+	// interface's zone and get no zone, DHCP section, or uplink role.
+	ctx.is_child = (k) => ctx.ifs[k]?.v6 || ctx.ifs[k]?.alias_of != null;
+	ctx.vip_addrs = {};
+	ctx.net_cidr = (i) => `${int2ip(network_of(i.ipv4.address, i.ipv4.prefix))}/${i.ipv4.prefix}`;
 
 	ctx.conv = (msg) => push(ctx.rep.converted, msg);
 	ctx.approx = (msg) => push(ctx.rep.approximated, msg);
@@ -389,7 +400,7 @@ function translate_interfaces(ctx) {
 		ctx.approx('The source has no enabled LAN interface; OpenWrt LAN conventions (br-lan) are not used.');
 
 	// Uplink metrics: keep the source default WAN preferred.
-	let uplinks = filter(order, (k) => ifs[k].wanlike && !ifs[k].v6);
+	let uplinks = filter(order, (k) => ifs[k].wanlike && !ctx.is_child(k));
 	let primary = null;
 
 	for (let g in model.gateways)
@@ -407,10 +418,98 @@ function translate_interfaces(ctx) {
 				metric += 10;
 			}
 
-		ctx.approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics. Gateway groups and failover are not converted.`);
+		ctx.approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics${length(model.gateway_groups) || (model.product == 'opnsense' && model.gw_switch_default) ? ' (mwan3 handles failover and balancing)' : ''}.`);
 	}
 
 	ctx.uplinks = uplinks;
+	ctx.primary_uplink = primary;
+}
+
+// Virtual IPs ----------------------------------------------------------------
+
+function translate_vips(ctx) {
+	let ifs = ctx.ifs;
+	let carp_by_uniqid = {};
+	let used = {};
+	let n = 0;
+
+	for (let k in ctx.order)
+		used[k] = true;
+
+	for (let v in ctx.model.vips)
+		if (v.uniqid)
+			carp_by_uniqid[`_vip${v.uniqid}`] = v;
+
+	for (let v in ctx.model.vips) {
+		n++;
+
+		let label = `Virtual IP ${v.address ?? 'invalid'}${v.prefix != null ? '/' + v.prefix : ''} (${v.mode}${v.descr != '' ? ', "' + v.descr + '"' : ''})`;
+		// An IP alias stacked on a CARP address names that VIP as its interface.
+		let key = carp_by_uniqid[v.interface]?.interface ?? v.interface;
+		let i = ifs[key];
+
+		if (!v.address || v.prefix == null || v.mode == 'unknown') {
+			ctx.skip(`${label}: invalid address or mode.`);
+			continue;
+		}
+
+		if (!i || ctx.is_child(key)) {
+			ctx.skip(`${label}: interface ${key} was not converted.`);
+			continue;
+		}
+
+		let host_prefix = (v.family == 4) ? 32 : 128;
+
+		if (v.mode in [ 'proxyarp', 'other' ] && v.prefix != host_prefix) {
+			ctx.skip(`${label}: ${v.mode == 'other' ? 'routed' : 'proxy ARP'} networks are not converted; add the addresses or routes manually.`);
+			continue;
+		}
+
+		let cidr = `${v.address}/${v.prefix}`;
+
+		if (v.family == 6) {
+			if (!i.values.ip6addr) {
+				ctx.skip(`${label}: ${key} has no static IPv6 address.`);
+				continue;
+			}
+
+			if (type(i.values.ip6addr) != 'array')
+				i.values.ip6addr = [ i.values.ip6addr ];
+
+			push(i.values.ip6addr, cidr);
+		}
+		else if (i.values.proto == 'static') {
+			if (type(i.values.ipaddr) != 'array') {
+				i.values.ipaddr = [ `${i.ipv4.address}/${i.ipv4.prefix}` ];
+				i.values.netmask = null;
+			}
+
+			push(i.values.ipaddr, cidr);
+		}
+		else if (i.values.proto in [ 'dhcp', 'pppoe' ]) {
+			// Addresses on a dynamic uplink live on an alias interface.
+			let alias = unique_ident(`${key}_vip`, 15, used, 'vip');
+
+			ifs[alias] = { key: alias, alias_of: key, values: { device: `@${key}`, proto: 'static', ipaddr: [ cidr ] } };
+			push(ctx.order, alias);
+			i.aliases ??= [];
+			push(i.aliases, alias);
+			ctx.zone_of[alias] = ctx.zone_of[key];
+		}
+		else {
+			ctx.skip(`${label}: ${key} has no address to add it to.`);
+			continue;
+		}
+
+		ctx.vip_addrs[v.address] = key;
+
+		if (v.mode == 'ipalias')
+			ctx.conv(`${label} -> additional address on ${key}.`);
+		else if (v.mode == 'carp')
+			ctx.approx(`${label} -> plain address on ${key}; CARP high availability (VHID ${v.vhid ?? '?'}) is not converted.`);
+		else
+			ctx.approx(`${label} -> address ${cidr} on ${key}; the router answers for it instead of ${v.mode == 'other' ? 'routing it' : 'proxy ARP'}.`);
+	}
 }
 
 function emit_network(ctx) {
@@ -478,6 +577,9 @@ function translate_dhcp(ctx) {
 			continue;
 		}
 
+		if (length(d.pools))
+			ctx.approx(`${label}: ${length(d.pools)} additional pool(s) ignored; dnsmasq uses one pool per interface.`);
+
 		let base = network_of(i.ipv4.address, i.ipv4.prefix);
 		let vals = {
 			interface: d.interface,
@@ -500,7 +602,7 @@ function translate_dhcp(ctx) {
 	}
 
 	for (let k in ctx.order) {
-		if (exists(dhcp_on, k) || ifs[k].v6)
+		if (exists(dhcp_on, k) || ctx.is_child(k))
 			continue;
 
 		let vals = { interface: k, ignore: '1' };
@@ -525,8 +627,14 @@ function translate_dhcp(ctx) {
 
 		let vals = { mac: l.mac, ip: l.ip };
 
-		if (valid_hostname(l.hostname))
+		if (valid_hostname(l.hostname)) {
 			vals.name = l.hostname;
+
+			// The source put static mappings into DNS; dnsmasq does that only
+			// with "dns" (otherwise just while the host holds a lease).
+			if (dhcpdns.registers_static(ctx.model))
+				vals.dns = '1';
+		}
 
 		ctx.op('dhcp', 'add', 'host', vals);
 		ctx.conv(`${label}${vals.name ? ' (' + vals.name + ')' : ''}.`);
@@ -537,6 +645,7 @@ function translate_dns(ctx) {
 	let model = ctx.model;
 	let dnsmasq = {};
 	let servers = [];
+	let role = dhcpdns.dnsmasq_dns_role(ctx);
 
 	if (valid_domain(model.system.domain)) {
 		dnsmasq.domain = model.system.domain;
@@ -554,6 +663,26 @@ function translate_dns(ctx) {
 
 		ctx.op('dhcp', 'add', 'domain', { name, ip: h.ip });
 		ctx.conv(`DNS host override ${name} -> ${h.ip}.`);
+	}
+
+	// Reserved Kea names in dnsmasq DNS (only when the source registered them).
+	if (role.full)
+		for (let r in ctx.reservation_names ?? []) {
+			let name = valid_domain(model.system.domain) ? `${r.host}.${model.system.domain}` : r.host;
+
+			ctx.op('dhcp', 'add', 'domain', { name, ip: r.ip });
+			ctx.conv(`DHCP reservation name ${name} -> ${r.ip} in local DNS.`);
+		}
+
+	// With Unbound, dnsmasq keeps local names only; Unbound gets the upstream
+	// servers and domain overrides.
+	if (!role.full) {
+		dnsmasq.port = role.port;
+
+		if (length(keys(dnsmasq)))
+			ctx.op('dhcp', 'first', 'dnsmasq', dnsmasq);
+
+		return;
 	}
 
 	for (let d in model.dns_domains) {
@@ -676,9 +805,20 @@ export function translate(model, mapping, opts) {
 		ctx.op('ddns', 'clear', [ 'service' ]);
 
 	translate_interfaces(ctx);
+	translate_vips(ctx);
 	translate_routes(ctx);
-	translate_dhcp(ctx);
+	dhcpdns.choose(ctx);
+
+	if (ctx.dhcp_backend == 'kea' && !dhcpdns.emit_kea(ctx))
+		ctx.dhcp_backend = 'dnsmasq';
+
+	if (ctx.dhcp_backend != 'kea') {
+		dhcpdns.kea_to_dnsmasq(ctx);
+		translate_dhcp(ctx);
+	}
+
 	translate_dns(ctx);
+	dhcpdns.emit_dns_backend(ctx);
 	translate_system(ctx);
 
 	vpn.emit(ctx);
@@ -693,12 +833,18 @@ export function translate(model, mapping, opts) {
 	}
 
 	emit_network(ctx);
+	ipsec.emit(ctx);
 	services.emit(ctx);
+	svc.emit(ctx);
 	fw.emit(ctx);
+	ipsec.emit_firewall(ctx);
+	mwan.emit(ctx);
+	shaper.emit(ctx);
 	services.emit_late(ctx);
 
 	for (let u in model.unsupported_interfaces)
-		ctx.skip(`${uc(u.key)} "${u.descr}" (${u.device}): ${u.reason} is not converted.`);
+		if (!(u.device == 'enc0' && ctx.ipsec_zone))
+			ctx.skip(`${uc(u.key)} "${u.descr}" (${u.device}): ${u.reason} is not converted.`);
 
 	for (let k, dev in ctx.vpn_ifaces)
 		if (!ctx.zone_of[k])
@@ -719,7 +865,11 @@ export function translate(model, mapping, opts) {
 		ops: ctx.ops,
 		report: ctx.rep,
 		packages: resolve_packages(ctx),
-		interfaces: map(filter(ctx.order, (k) => !ctx.ifs[k].v6), (k) => ({
+		backends: {
+			dhcp_source: ctx.model.dhcp_source, dhcp: ctx.dhcp_backend, luci_kea: ctx.luci_kea,
+			dns_source: ctx.model.dns_source, dns: ctx.dns_backend,
+		},
+		interfaces: map(filter(ctx.order, (k) => !ctx.is_child(k)), (k) => ({
 			key: k,
 			descr: ctx.ifs[k].descr,
 			port: ctx.ifs[k].port,

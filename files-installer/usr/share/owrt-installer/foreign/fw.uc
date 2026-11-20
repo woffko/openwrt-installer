@@ -403,7 +403,8 @@ function rule_name(r) {
 }
 
 function all_zones(ctx) {
-	return [ ...filter(ctx.order, (k) => !ctx.ifs[k].v6), ...map(ctx.extra_zones, (z) => z.name) ];
+	return [ ...filter(ctx.order, (k) => !ctx.is_child(k)), ...map(ctx.extra_zones, (z) => z.name),
+		...(ctx.ipsec_zone ? [ 'ipsec' ] : []) ];
 }
 
 function zone_for_iface(ctx, key) {
@@ -481,8 +482,21 @@ function emit_rule(ctx, r, index) {
 
 	let notes = [];
 
-	if (r.gateway)
-		push(notes, `policy routing via ${r.gateway} is not converted`);
+	// Policy routing is converted to mwan3 rules (mwan.uc); the fw4 rule
+	// keeps the filtering part.
+	if (r.gateway && target == 'ACCEPT' && !dst.only_self) {
+		ctx.pbr ??= [];
+		push(ctx.pbr, {
+			name: rule_name(r), gateway: r.gateway, family: FAMILY[r.family] ?? 'any',
+			src_ifaces: zones, protos: PROTOS[r.protocol],
+			src_ip: src.ips, dest_ip: dst.zone ? null : dst.ips,
+			src_port: sp.ports, dest_port: dp.ports,
+			negated: r.source.not || r.destination.not,
+		});
+	}
+	else if (r.gateway) {
+		push(notes, `gateway ${r.gateway} is ignored on this rule`);
+	}
 
 	if (r.sched)
 		push(notes, `schedule ${r.sched} is ignored`);
@@ -750,7 +764,10 @@ function emit_onetoone(ctx) {
 			name: `${san_name(r.descr) || '1to1'} (out)`, src: zone, src_ip: internal,
 			snat_ip: r.external, proto: 'all', target: 'SNAT', family: 'ipv4',
 		});
-		ctx.approx(`${label}: converted to DNAT and SNAT; ${r.external} must be routed to or configured on ${r.interface}.`);
+		if (ctx.vip_addrs?.[r.external])
+			ctx.conv(`${label}: converted to DNAT and SNAT on the converted virtual IP ${r.external}.`);
+		else
+			ctx.approx(`${label}: converted to DNAT and SNAT; ${r.external} must be routed to or configured on ${r.interface}.`);
 	}
 }
 
@@ -854,12 +871,19 @@ export function emit(ctx) {
 	let mode = ctx.model.outbound_nat.mode;
 	let masq = (mode == 'automatic' || mode == 'hybrid');
 
+	// Decrypted IPsec traffic is matched by its source subnets; this zone
+	// comes first so that it wins over the zone of the receiving interface.
+	if (ctx.ipsec_zone)
+		ctx.op('firewall', 'add', 'zone', {
+			name: 'ipsec', subnet: ctx.ipsec_zone.subnets, input: 'REJECT', output: 'ACCEPT', forward: 'REJECT',
+		});
+
 	// The source products drop unmatched traffic; internal zones reject it
 	// so that clients fail fast.
 	for (let k in ctx.order) {
 		let i = ctx.ifs[k];
 
-		if (i.v6)
+		if (ctx.is_child(k))
 			continue;
 
 		let policy = i.wanlike ? 'DROP' : 'REJECT';
@@ -867,6 +891,9 @@ export function emit(ctx) {
 
 		if (i.v6name)
 			push(z.network, i.v6name);
+
+		for (let a in i.aliases ?? [])
+			push(z.network, a);
 
 		if (i.wanlike && masq) {
 			z.masq = '1';
@@ -899,7 +926,7 @@ export function emit(ctx) {
 	for (let k in ctx.order) {
 		let i = ctx.ifs[k];
 
-		if (i.v6)
+		if (ctx.is_child(k))
 			continue;
 
 		if (i.src?.blockpriv) {

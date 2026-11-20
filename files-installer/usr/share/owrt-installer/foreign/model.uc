@@ -7,10 +7,13 @@
 'use strict';
 
 import { at, all, kids, kid, txt, raw, flag } from './xml.uc';
-import { is_ipv4, is_ipv6, valid_prefix, nonempty, words, b64_or_plain } from './util.uc';
+import { is_ipv4, is_ipv6, is_cidr4, valid_prefix, nonempty, words, b64_or_plain } from './util.uc';
 import * as fw from './fw.uc';
 import * as vpn from './vpn.uc';
 import * as services from './services.uc';
+import * as ipsec from './ipsec.uc';
+import * as shaper from './shaper.uc';
+import * as svc from './svc.uc';
 
 
 function add_skip(model, section, count, note) {
@@ -191,6 +194,10 @@ function read_devices(root, model) {
 
 // Gateways and routes -----------------------------------------------------
 
+function number(v) {
+	return match(v ?? '', /^[0-9]{1,7}$/) ? int(v) : null;
+}
+
 function read_gateways(root, model) {
 	let items = [ ...all(root, 'gateways/gateway_item'), ...all(root, 'OPNsense/Gateways/gateway_item') ];
 	let default4 = txt(root, 'gateways/defaultgw4');
@@ -204,15 +211,67 @@ function read_gateways(root, model) {
 			continue;
 
 		let family = txt(g, 'ipprotocol') == 'inet6' ? 6 : 4;
+		let monitor = txt(g, 'monitor');
 
 		push(model.gateways, {
 			name,
 			interface: txt(g, 'interface'),
 			address: (family == 4 ? is_ipv4(addr) : is_ipv6(addr)) ? addr : null,
+			dynamic: addr == null || addr == '' || addr == 'dynamic',
 			family,
 			default: (txt(g, 'defaultgw') == '1') || name == default4 || name == default6,
+			monitor: (family == 4 ? is_ipv4(monitor) : is_ipv6(monitor)) ? monitor : null,
+			monitor_disable: flag(g, 'monitor_disable'),
+			weight: number(txt(g, 'weight')),
+			priority: number(txt(g, 'priority')),
+			// pfSense keeps the probe interval in milliseconds, OPNsense in seconds.
+			interval_ms: number(txt(g, 'interval')) == null ? null :
+				(model.product == 'opnsense' ? number(txt(g, 'interval')) * 1000 : number(txt(g, 'interval'))),
+			latencylow: number(txt(g, 'latencylow')),
+			latencyhigh: number(txt(g, 'latencyhigh')),
+			losslow: number(txt(g, 'losslow')),
+			losshigh: number(txt(g, 'losshigh')),
 		});
 	}
+
+	// Gateway groups: tiers of gateways. pfSense lists "GATEWAY|TIER|VIP"
+	// items; OPNsense keeps tier N in <item> (N = 1) or <itemN>.
+	for (let g in all(root, 'gateways/gateway_group')) {
+		let name = txt(g, 'name');
+		let tiers = {};
+
+		if (!name)
+			continue;
+
+		for (let c in g.children ?? []) {
+			let m = match(c.name, /^item([0-9]?)$/);
+
+			if (!m)
+				continue;
+
+			for (let v in split(trim(c.text), ',')) {
+				let p = split(trim(v), '|');
+				let tier = (length(p) > 1) ? int(p[1]) : (m[1] == '' ? 1 : int(m[1]));
+
+				if (p[0] != '' && tier >= 1 && tier <= 5) {
+					tiers[tier] ??= [];
+					push(tiers[tier], p[0]);
+				}
+			}
+		}
+
+		push(model.gateway_groups, {
+			name,
+			trigger: txt(g, 'trigger') ?? 'down',
+			descr: txt(g, 'descr') ?? '',
+			tiers: map(sort(map(keys(tiers), (k) => int(k))), (t) => ({ tier: t, gateways: tiers[t] })),
+		});
+	}
+
+	model.default_gw4 = nonempty(default4);
+	model.gw_switch_default = flag(root, 'system/gw_switch_default');
+	model.skip_rules_gw_down = flag(root, 'system/skip_rules_gw_down');
+	model.lb_sticky = flag(root, 'system/lb_use_sticky');
 }
 
 function read_routes(root, model) {
@@ -258,20 +317,44 @@ function lease_seconds(v) {
 	return match(v ?? '', /^[0-9]{2,9}$/) ? int(v) : null;
 }
 
+function ipv4_list(node, name) {
+	return filter(map(kids(node, name), (c) => trim(c.text)), (v) => is_ipv4(v));
+}
+
 function read_dhcp_legacy(root, model) {
 	for (let n in at(root, 'dhcpd')?.children ?? []) {
 		let from = txt(n, 'range/from');
 		let to = txt(n, 'range/to');
 
-		if (is_ipv4(from) && is_ipv4(to))
+		if (is_ipv4(from) && is_ipv4(to)) {
+			// Additional pools (pfSense "pool" entries) of the same subnet.
+			let pools = [];
+
+			for (let p in kids(n, 'pool')) {
+				let pf = txt(p, 'range/from');
+				let pt = txt(p, 'range/to');
+
+				if (is_ipv4(pf) && is_ipv4(pt))
+					push(pools, [ pf, pt ]);
+			}
+
 			push(model.dhcp, {
 				interface: n.name,
 				enabled: flag(n, 'enable'),
 				start: from,
 				end: to,
+				pools,
 				lease_time: lease_seconds(txt(n, 'defaultleasetime')),
+				options: {
+					dns: ipv4_list(n, 'dnsserver'),
+					routers: is_ipv4(txt(n, 'gateway')) ? [ txt(n, 'gateway') ] : [],
+					ntp: ipv4_list(n, 'ntpserver'),
+					domain: nonempty(txt(n, 'domain')),
+					search: words(replace(txt(n, 'domainsearchlist') ?? '', /;/g, ' ')),
+				},
 				source: 'dhcpd',
 			});
+		}
 
 		for (let m in kids(n, 'staticmap')) {
 			let mac = lc(txt(m, 'mac') ?? '');
@@ -340,6 +423,166 @@ function read_dhcp_dnsmasq(root, model) {
 	}
 }
 
+// Kea (OPNsense) -----------------------------------------------------------
+
+function kea_ranges(text) {
+	let ranges = [];
+
+	for (let line in split(text ?? '', /[\n,]/)) {
+		line = trim(line);
+
+		let m = match(line, /^([0-9.]+)[ ]*-[ ]*([0-9.]+)$/);
+
+		if (m && is_ipv4(m[1]) && is_ipv4(m[2]))
+			push(ranges, [ m[1], m[2] ]);
+		else if (is_cidr4(line))
+			push(ranges, [ line ]);
+		else if (line != '')
+			push(ranges, null);
+	}
+
+	return ranges;
+}
+
+function read_kea(root, model) {
+	let g = at(root, 'OPNsense/Kea/dhcp4/general');
+	let subnets = all(root, 'OPNsense/Kea/dhcp4/subnets/subnet4');
+
+	model.kea = null;
+
+	if (!flag(g, 'enabled') || !length(subnets))
+		return;
+
+	let by_uuid = {};
+
+	model.kea = {
+		interfaces: filter(split(txt(g, 'interfaces') ?? '', ','), (k) => k != ''),
+		lifetime: lease_seconds(txt(g, 'valid_lifetime')),
+		subnets: [],
+	};
+
+	for (let n in subnets) {
+		let cidr = txt(n, 'subnet');
+		let o = at(n, 'option_data');
+		let entry = {
+			cidr: is_cidr4(cidr) ? cidr : null,
+			descr: txt(n, 'description') ?? '',
+			pools: kea_ranges(txt(n, 'pools')),
+			autocollect: flag(n, 'option_data_autocollect'),
+			options: {
+				dns: filter(words(replace(txt(o, 'domain_name_servers') ?? '', /,/g, ' ')), (v) => is_ipv4(v)),
+				routers: filter(words(replace(txt(o, 'routers') ?? '', /,/g, ' ')), (v) => is_ipv4(v)),
+				ntp: filter(words(replace(txt(o, 'ntp_servers') ?? '', /,/g, ' ')), (v) => is_ipv4(v)),
+				domain: nonempty(txt(o, 'domain_name')),
+				search: words(replace(txt(o, 'domain_search') ?? '', /,/g, ' ')),
+			},
+			reservations: [],
+		};
+
+		push(model.kea.subnets, entry);
+		by_uuid[n.attrs?.uuid ?? ''] = entry;
+	}
+
+	for (let r in all(root, 'OPNsense/Kea/dhcp4/reservations/reservation')) {
+		let s = by_uuid[txt(r, 'subnet') ?? ''];
+		let mac = lc(txt(r, 'hw_address') ?? '');
+
+		if (!s || !match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/))
+			continue;
+
+		push(s.reservations, {
+			mac,
+			ip: is_ipv4(txt(r, 'ip_address')) ? txt(r, 'ip_address') : null,
+			hostname: nonempty(txt(r, 'hostname')),
+			descr: txt(r, 'description') ?? '',
+		});
+	}
+
+	add_skip(model, 'kea', length(all(root, 'OPNsense/Kea/dhcp6/subnets/subnet6')),
+		'Kea DHCPv6 subnets are not converted; odhcpd serves DHCPv6 and router advertisements.');
+}
+
+// DHCP and DNS backends of the source: dhcp_source is kea, dnsmasq, isc, or
+// none; dns_source is unbound, dnsmasq, or none.
+function read_backends(root, model) {
+	let dm = at(root, 'dnsmasq');
+
+	if (model.product == 'pfsense' && length(model.dhcp))
+		model.dhcp_source = txt(root, 'dhcpbackend') == 'kea' ? 'kea' : 'isc';
+	else if (model.kea)
+		model.dhcp_source = 'kea';
+	else if (length(filter(model.dhcp, (d) => d.source == 'dnsmasq' && d.enabled)))
+		model.dhcp_source = 'dnsmasq';
+	else if (length(model.dhcp))
+		model.dhcp_source = 'isc';
+	else
+		model.dhcp_source = 'none';
+
+	let ub = at(root, 'OPNsense/unboundplus/general');
+	let dm_port = txt(dm, 'port') ?? '';
+
+	if (model.product == 'pfsense' && at(root, 'unbound') && flag(at(root, 'unbound'), 'enable')) {
+		let u = at(root, 'unbound');
+
+		model.dns_source = 'unbound';
+		model.unbound = {
+			dnssec: flag(u, 'dnssec'),
+			forwarding: flag(u, 'forwarding'),
+			forward_tls: flag(u, 'forward_tls_upstream'),
+			regdhcp: flag(u, 'regdhcp'),
+			regdhcpstatic: flag(u, 'regdhcpstatic'),
+		};
+	}
+	else if (model.product == 'opnsense' && flag(ub, 'enabled') && (txt(ub, 'port') ?? '53') == '53') {
+		model.dns_source = 'unbound';
+		model.unbound = {
+			dnssec: flag(ub, 'dnssec'),
+			forwarding: flag(at(root, 'OPNsense/unboundplus/forwarding'), 'enabled'),
+			forward_tls: false,
+			regdhcp: flag(ub, 'regdhcp'),
+			regdhcpstatic: flag(ub, 'regdhcpstatic'),
+		};
+	}
+	else if (dm && flag(dm, 'enable') && (dm_port == '' || dm_port == '53')) {
+		model.dns_source = 'dnsmasq';
+		model.unbound = null;
+		model.dnsmasq_regdhcp = flag(dm, 'regdhcp') || flag(dm, 'regdhcpstatic');
+	}
+	else {
+		model.dns_source = 'none';
+		model.unbound = null;
+	}
+}
+
+// Virtual IPs ------------------------------------------------------------
+
+function read_vips(root, model) {
+	for (let v in all(root, 'virtualip/vip')) {
+		let addr = txt(v, 'subnet') ?? '';
+		let bits = txt(v, 'subnet_bits');
+		let m = match(addr, /^([^\/]+)\/([0-9]+)$/);
+
+		if (m) {
+			addr = m[1];
+			bits ??= m[2];
+		}
+
+		let family = is_ipv4(addr) ? 4 : (is_ipv6(addr) ? 6 : null);
+		let mode = txt(v, 'mode');
+
+		push(model.vips, {
+			mode: (mode in [ 'ipalias', 'carp', 'proxyarp', 'other' ]) ? mode : 'unknown',
+			interface: txt(v, 'interface'),
+			address: family ? addr : null,
+			family,
+			prefix: (family && valid_prefix(bits, family == 4 ? 32 : 128)) ? int(bits) : null,
+			descr: txt(v, 'descr') ?? '',
+			uniqid: txt(v, 'uniqid'),
+			vhid: txt(v, 'vhid'),
+		});
+	}
+}
+
 // DNS overrides ----------------------------------------------------------
 
 function read_dns(root, model) {
@@ -384,18 +627,14 @@ function read_dns(root, model) {
 		if (!flag(d, 'enabled') || !domain || !(is_ipv4(server) || is_ipv6(server)))
 			continue;
 
-		push(model.dns_domains, { domain, server, tls: txt(d, 'type') == 'dot' });
+		push(model.dns_domains, { domain, server, tls: txt(d, 'type') == 'dot', port: nonempty(txt(d, 'port')),
+			tls_name: nonempty(txt(d, 'verify')) });
 	}
 }
 
 // Sections reported but not converted ------------------------------------
 
 function read_skipped(root, model) {
-	add_skip(model, 'ipsec', length(all(root, 'ipsec/phase1')) + length(all(root, 'OPNsense/Swanctl/Connections/Connection')),
-		'IPsec tunnels are not converted; strongSwan can be installed for manual configuration.');
-	add_skip(model, 'kea', length(all(root, 'OPNsense/Kea/dhcp4/subnets/subnet4')), 'Kea DHCP subnets are not converted yet.');
-	add_skip(model, 'virtualip', length(all(root, 'virtualip/vip')) + length(all(root, 'OPNsense/Interfaces/vip')),
-		'Virtual IP addresses are not converted.');
 }
 
 // Entry point ------------------------------------------------------------
@@ -414,9 +653,13 @@ export function build(root) {
 		unsupported_interfaces: [],
 		devices: {},
 		gateways: [],
+		gateway_groups: [],
 		routes: [],
 		dhcp: [],
 		static_leases: [],
+		kea: null,
+		unbound: null,
+		vips: [],
 		dns_hosts: [],
 		dns_domains: [],
 		port_forwards: [],
@@ -443,10 +686,16 @@ export function build(root) {
 	read_routes(root, model);
 	read_dhcp_legacy(root, model);
 	read_dhcp_dnsmasq(root, model);
+	read_kea(root, model);
+	read_backends(root, model);
+	read_vips(root, model);
 	read_dns(root, model);
 	fw.read(root, model);
 	vpn.read(root, model);
 	services.read(root, model);
+	ipsec.read(root, model);
+	shaper.read(root, model);
+	svc.read(root, model);
 	read_skipped(root, model);
 
 	return model;

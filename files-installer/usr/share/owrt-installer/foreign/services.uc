@@ -182,7 +182,7 @@ function read_packages(root, model) {
 	if (length(filter(all(root, 'virtualip/vip'), (v) => txt(v, 'mode') == 'carp')))
 		model.features.carp = true;
 
-	if (length(all(root, 'OPNsense/Kea/dhcp4/subnets/subnet4')))
+	if (length(all(root, 'OPNsense/Kea/dhcp4/subnets/subnet4')) || txt(root, 'dhcpbackend') == 'kea')
 		model.features.kea = true;
 
 	if (length(all(root, 'wol/wolentry')))

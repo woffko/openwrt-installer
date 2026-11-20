@@ -14,9 +14,10 @@
 // If any mapped port is missing, nothing is changed: the default OpenWrt
 // network (LAN 192.168.1.1 on the first port) stays active and the reason is
 // recorded in STATE/failed. UCI changes are committed only after every
-// operation succeeded. Files (VPN certificates, SSH keys) and user accounts
-// are written after the commit; a failure there is logged in STATE/warnings
-// and does not undo the network configuration.
+// operation succeeded. Files (VPN certificates, SSH keys, Kea and Unbound
+// configuration), user accounts, and service switches are handled after the
+// commit; a failure there is logged in STATE/warnings and does not undo the
+// network configuration.
 //
 // Imported user accounts never get a password: the shadow entry is "*" so
 // key-based SSH works and the owner sets a password with passwd.
@@ -28,12 +29,21 @@ import { cursor } from 'uci';
 
 const PLACEHOLDER = /\$\{port:([A-Za-z0-9_.]+)\}/g;
 const IGNORED = /^(lo|br-|docker|veth|tun|tap|wg|ppp|ifb|gre|erspan|ip6tnl|sit|bond)/;
-const CONFIGS = [ 'network', 'dhcp', 'firewall', 'system', 'ddns', 'upnpd', 'openvpn', 'dropbear', 'rpcd' ];
+const CONFIGS = [ 'network', 'dhcp', 'firewall', 'system', 'ddns', 'upnpd', 'openvpn', 'dropbear', 'rpcd', 'kea', 'unbound',
+	'mwan3', 'ipsec', 'sqm', 'snmpd', 'lldpd', 'etherwake' ];
 const FILE_PATHS = [
 	/^\/etc\/openvpn\/(server|client)[0-9]+\/(ca\.crt|server\.crt|server\.key|client\.crt|client\.key|tls\.key|auth\.txt)$/,
 	/^\/etc\/dropbear\/authorized_keys$/,
+	/^\/etc\/kea\/kea-dhcp[46]\.conf$/,
+	/^\/etc\/unbound\/unbound_srv\.conf$/,
+	/^\/etc\/avahi\/avahi-daemon\.conf$/,
+	/^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-kea$/,
 ];
+// Services that a plan may enable or disable.
+const SERVICES = [ 'dnsmasq', 'odhcpd', 'kea', 'unbound', 'swanctl' ];
 const USER_NAME = /^[a-z_][a-z0-9_-]{0,30}$/;
+// Files that may be executable: generated hotplug scripts only.
+const EXEC_PATHS = [ /^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-[a-z]+$/ ];
 
 function log(msg) {
 	print(`owrt-foreign-import: ${msg}\n`);
@@ -192,7 +202,7 @@ try {
 	for (let o in plan.ops) {
 		let config = o.config;
 
-		if (config == 'file' || config == 'user') {
+		if (config == 'file' || config == 'user' || config == 'service') {
 			push(deferred, o);
 
 			if (o.op == 'user' && o.luci && match(o.name ?? '', USER_NAME)) {
@@ -274,7 +284,8 @@ function write_file(f) {
 		die(`file ${f.path} has no content`);
 
 	let path = rp(f.path);
-	let content = f.content;
+	// Device placeholders in configuration files (Kea "interface").
+	let content = f.subst ? subst(f.content) : f.content;
 
 	mkdirp(replace(path, /\/[^\/]*$/, ''), 0700);
 
@@ -294,7 +305,25 @@ function write_file(f) {
 	if (writefile(path, content) == null)
 		die(`could not write ${f.path}`);
 
-	chmod(path, f.mode == '0644' ? 0644 : 0600);
+	if (f.mode == '0755' && length(filter(EXEC_PATHS, (re) => match(f.path, re))))
+		chmod(path, 0755);
+	else
+		chmod(path, f.mode == '0644' ? 0644 : 0600);
+}
+
+function switch_service(o) {
+	if (!(o.name in SERVICES) || !(o.action in [ 'enable', 'disable' ]))
+		die(`service ${o.name} ${o.action} is not allowed`);
+
+	// Outside a live system (tests, --root) only record the switch.
+	if (opts.root == '/') {
+		let rc = system([ `/etc/init.d/${o.name}`, o.action ]);
+
+		if (rc != 0)
+			die(`/etc/init.d/${o.name} ${o.action} failed`);
+	}
+
+	log(`service ${o.name}: ${o.action}d`);
 }
 
 function line_add(text, line) {
@@ -367,6 +396,8 @@ for (let o in deferred) {
 			write_file(o);
 		else if (o.op == 'user')
 			add_user(o);
+		else if (o.op == 'service')
+			switch_service(o);
 	}
 	catch (e) {
 		push(warnings, `${o.op} ${o.path ?? o.name}: ${e.message}`);

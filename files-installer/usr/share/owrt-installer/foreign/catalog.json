@@ -15,7 +15,7 @@
 		"ddns": { "packages": [ "ddns-scripts", "ddns-scripts-services", "luci-app-ddns" ] },
 		"ddns-cloudflare": { "packages": [ "ddns-scripts-cloudflare", "curl" ] },
 		"upnp": { "packages": [ "miniupnpd-nftables", "luci-app-upnp" ] },
-		"ipsec": { "packages": [ "strongswan-default", "luci-app-strongswan-swanctl" ] },
+		"ipsec": { "packages": [ "strongswan-swanctl", "strongswan-charon", "strongswan-mod-openssl", "strongswan-mod-kernel-netlink", "strongswan-mod-socket-default", "strongswan-mod-random", "strongswan-mod-updown", "kmod-crypto-sha256", "kmod-crypto-sha512", "kmod-crypto-gcm", "kmod-crypto-seqiv", "kmod-crypto-chacha20poly1305", "luci-app-strongswan-swanctl" ] },
 		"snmp": { "packages": [ "snmpd-nossl", "luci-app-snmpd" ] },
 		"lldp": { "packages": [ "lldpd", "luci-app-lldpd" ] },
 		"mdns": { "packages": [ "avahi-nodbus-daemon" ] },
@@ -29,16 +29,13 @@
 		"traffic-totals": { "packages": [ "vnstat2", "luci-app-vnstat2" ] },
 		"bandwidth-per-host": { "packages": [ "nlbwmon", "luci-app-nlbwmon" ] },
 		"statistics": { "packages": [ "luci-app-statistics" ] },
-		"shaper": {
-			"packages": [ "sqm-scripts", "luci-app-sqm", "kmod-sched-cake" ],
-			"external": [ "cake-autorate-rs", "luci-app-cake-autorate-rs" ]
-		},
-		"multiwan": { "packages": [ "mwan3", "luci-app-mwan3" ] },
+		"shaper": { "packages": [ "sqm-scripts", "luci-app-sqm", "kmod-sched-cake" ], "note": "sqm-scripts 1.7.2 depends on iptables and iptables-mod-ipopt; the piece_of_cake script does not use them." },
+		"autorate": { "packages": [], "external": [ "cake-autorate-rs", "luci-app-cake-autorate-rs" ], "note": "Adjusts the CAKE rate on links with variable bandwidth (LTE, cable)." },
+		"multiwan": { "packages": [], "external": [ "mwan3", "luci-app-mwan3" ], "note": "nftables port of mwan3 by dl12345, built by the project; it replaces the iptables-based mwan3 of the feeds." },
 		"ha": { "packages": [ "keepalived", "luci-app-keepalived" ], "note": "See also woffko/openwrt-ha-feed for configuration and lease synchronization." },
-		"kea": {
-			"packages": [ "kea-dhcp4", "kea-dhcp6", "kea-ctrl", "kea-uci" ],
-			"external": [ "luci-app-kea" ]
-		},
+		"kea": { "packages": [ "kea-dhcp4", "kea-dhcp6", "kea-uci", "kea-lfc" ] },
+		"kea-luci": { "packages": [], "external": [ "luci-app-kea" ], "note": "LuCI pages for Kea; installed when the user keeps the default choice." },
+		"unbound": { "packages": [ "unbound-daemon", "unbound-control", "luci-app-unbound" ] },
 		"blocklists": { "packages": [ "banip", "luci-app-banip", "adblock", "luci-app-adblock" ] },
 		"ids": { "packages": [ "snort3" ] },
 		"proxy": { "packages": [ "squid", "luci-app-squid" ] },
@@ -94,11 +91,27 @@
 		"microcode": { "packages": [ "amd64-microcode", "intel-microcode" ] },
 		"dmidecode": { "packages": [ "dmidecode" ] }
 	},
-	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol" ],
+	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns" ],
 	"external": {
+		"mwan3": {
+			"repo": "dl12345/mwan3", "tag": "openwrt-25.12-beta",
+			"commit": "60d073ab9d3957da76259fbd8003a44f351cdc27",
+			"source_sha256": "30e2b2f2173de7d35ca6442c97e93271fa0c7a6c7d094d1845b8b63b3353f601",
+			"build": "sdk", "asset": "mwan3-3.7_beta2-r1.apk", "arch": "x86_64",
+			"license": "GPL-2.0", "status": "beta"
+		},
+		"luci-app-mwan3": {
+			"repo": "dl12345/luci-app-mwan3", "tag": "openwrt-25.12-beta",
+			"commit": "2f2d77c59bffcbc5356c125dd5842de178a68c18",
+			"source_sha256": "1bce60cff690dbcb8ee0b53344d5d525c099ca6da4454755d53f749a0e93be60",
+			"build": "sdk-luci", "asset": "luci-app-mwan3-26.999.3.7_beta2-r1.apk", "arch": "noarch",
+			"license": "GPL-2.0", "status": "beta"
+		},
 		"luci-app-kea": {
-			"repo": "woffko/luci-app-kea", "tag": "v0.7.0",
-			"asset": "luci-app-kea-0.7.0-r1.apk", "arch": "noarch", "status": "alpha"
+			"repo": "woffko/luci-app-kea", "tag": "v0.8.0",
+			"asset": "luci-app-kea-0.8.0-r1.apk",
+			"sha256": "63787ff157b5508bc9537a718b9927c9f2046f66c493324fee6dc095a146c19b",
+			"build": "release", "arch": "noarch", "license": "Apache-2.0", "status": "alpha"
 		},
 		"cake-autorate-rs": {
 			"repo": "woffko/cake-autorate-rs-owrt", "tag": "v1.0-rc27-r323-r131",
@@ -124,20 +137,20 @@
 	"core": {
 		"openvpn": { "status": "converted", "feature": "openvpn", "label": "OpenVPN servers and clients" },
 		"wireguard": { "status": "converted", "feature": "wireguard", "label": "WireGuard" },
-		"ipsec": { "status": "package", "feature": "ipsec", "label": "IPsec", "note": "Tunnels are not converted; install strongSwan for manual configuration." },
+		"ipsec": { "status": "converted", "feature": "ipsec", "label": "IPsec", "note": "Site-to-site tunnels with pre-shared keys become strongswan-swanctl remotes and tunnels with a firewall zone for the remote subnets; mobile clients, certificates, and route-based tunnels are reported." },
 		"dyndns": { "status": "converted", "feature": "ddns", "label": "Dynamic DNS" },
 		"upnp": { "status": "converted", "feature": "upnp", "label": "UPnP and NAT-PMP" },
-		"snmp": { "status": "package", "feature": "snmp", "label": "SNMP daemon" },
+		"snmp": { "status": "converted", "feature": "snmp", "label": "SNMP daemon" , "note": "Read-only community, location, contact, and bind address become snmpd settings." },
 		"lagg": { "status": "converted", "feature": "bonding", "label": "LAGG interfaces" },
-		"shaper": { "status": "package", "feature": "shaper", "label": "Traffic shaper and limiters", "note": "Queues and limiters are not converted; configure SQM (CAKE) and optionally cake-autorate-rs." },
-		"gateway-groups": { "status": "package", "feature": "multiwan", "label": "Gateway groups", "note": "Failover and load balancing are not converted; configure mwan3." },
+		"shaper": { "status": "converted", "feature": "shaper", "label": "Traffic shaper and limiters", "note": "Uplink bandwidth limits become an SQM CAKE queue on the uplink; queues, classes, and per-host limiters are reported; cake-autorate-rs is recommended for variable links." },
+		"gateway-groups": { "status": "converted", "feature": "multiwan", "label": "Gateway groups", "note": "Gateway groups, monitoring, the default gateway group, and rules with a gateway become mwan3 interfaces, members, policies, and rules; IPv6 groups are reported." },
 		"carp": { "status": "package", "feature": "ha", "label": "CARP / high availability" },
-		"kea": { "status": "package", "feature": "kea", "label": "Kea DHCP", "note": "Kea subnets are not converted (legacy ISC and dnsmasq pools are); Kea and luci-app-kea are available for manual migration." },
+		"kea": { "status": "converted", "feature": "kea", "label": "Kea DHCP", "note": "Kea DHCPv4 subnets, pools, options, and reservations stay on Kea (or move to dnsmasq on request); DHCPv6 subnets are reported." },
 		"captiveportal": { "status": "none", "label": "Captive portal", "note": "Consider opennds or nodogsplash; settings are not converted." },
-		"wol": { "status": "package", "feature": "wol", "label": "Wake-on-LAN entries" }
+		"wol": { "status": "converted", "feature": "wol", "label": "Wake-on-LAN entries" , "note": "Entries become etherwake targets for LuCI Wake on LAN." }
 	},
 	"pfsense": {
-		"Avahi": { "status": "package", "feature": "mdns" },
+		"Avahi": { "status": "converted", "feature": "mdns" , "note": "Reflection becomes the Avahi reflector on the same interfaces." },
 		"Backup": { "status": "builtin", "note": "Use sysupgrade -b or the LuCI backup page." },
 		"Cron": { "status": "builtin", "note": "BusyBox crond (/etc/crontabs/root); FreeBSD commands are not converted." },
 		"FTP_Client_Proxy": { "status": "builtin", "note": "The fw4 conntrack helpers handle FTP." },
@@ -169,10 +182,10 @@
 		"haproxy": { "status": "package", "feature": "haproxy" },
 		"haproxy-devel": { "status": "package", "feature": "haproxy" },
 		"iperf": { "status": "package", "feature": "iperf" },
-		"lldpd": { "status": "package", "feature": "lldp" },
+		"lldpd": { "status": "converted", "feature": "lldp" , "note": "Interfaces and protocols become lldpd settings." },
 		"mailreport": { "status": "none" },
 		"mtr-nox11": { "status": "package", "feature": "mtr" },
-		"net-snmp": { "status": "package", "feature": "snmp" },
+		"net-snmp": { "status": "converted", "feature": "snmp" , "note": "Read-only community, location, contact, and bind address become snmpd settings." },
 		"nmap": { "status": "package", "feature": "nmap" },
 		"node_exporter": { "status": "package", "feature": "node-exporter" },
 		"nrpe": { "status": "none" },
@@ -247,12 +260,12 @@
 		"os-iperf": { "status": "package", "feature": "iperf" },
 		"os-isc-dhcp": { "status": "builtin", "note": "DHCP pools and leases are converted to dnsmasq." },
 		"os-lcdproc-sdeclcd": { "status": "package", "feature": "lcdproc" },
-		"os-lldpd": { "status": "package", "feature": "lldp" },
+		"os-lldpd": { "status": "converted", "feature": "lldp" , "note": "Interfaces and protocols become lldpd settings." },
 		"os-maltrail": { "status": "none" },
-		"os-mdns-repeater": { "status": "package", "feature": "mdns" },
+		"os-mdns-repeater": { "status": "converted", "feature": "mdns" , "note": "Reflection becomes the Avahi reflector on the same interfaces." },
 		"os-munin-node": { "status": "none" },
 		"os-ndp-proxy-go": { "status": "package", "feature": "ndp-proxy" },
-		"os-net-snmp": { "status": "package", "feature": "snmp" },
+		"os-net-snmp": { "status": "converted", "feature": "snmp" , "note": "Read-only community, location, contact, and bind address become snmpd settings." },
 		"os-netbird": { "status": "package", "feature": "netbird" },
 		"os-netdata": { "status": "package", "feature": "netdata" },
 		"os-netflector": { "status": "none" },
@@ -303,7 +316,7 @@
 		"os-vnstat": { "status": "package", "feature": "traffic-totals" },
 		"os-wazuh-agent": { "status": "none" },
 		"os-web-proxy-sso": { "status": "none" },
-		"os-wol": { "status": "package", "feature": "wol" },
+		"os-wol": { "status": "converted", "feature": "wol" , "note": "Entries become etherwake targets for LuCI Wake on LAN." },
 		"os-xen": { "status": "builtin", "note": "Xen guest drivers are part of the x86 kernel." },
 		"os-zabbix6-agent": { "status": "package", "feature": "zabbix-agent" },
 		"os-zabbix6-proxy": { "status": "package", "feature": "zabbix-proxy" },

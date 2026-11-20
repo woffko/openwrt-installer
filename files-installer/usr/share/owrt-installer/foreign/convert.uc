@@ -16,7 +16,7 @@
 import { readfile, writefile, stat, mkdir } from 'fs';
 import { parse } from './xml.uc';
 import { build, physical_ports } from './model.uc';
-import { parse_inventory, map_ports, family_note } from './nicmap.uc';
+import { parse_inventory, parse_source_macs, map_ports, family_note } from './nicmap.uc';
 import { translate } from './translate.uc';
 
 const MAX_BYTES = 33554432;
@@ -47,7 +47,7 @@ function load_config(path) {
 	let head = ltrim(substr(text, 0, 512));
 
 	if (substr(head, 0, 26) == '---- BEGIN config.xml ----')
-		fail(3, 'This backup is encrypted. Export an unencrypted config.xml; encrypted import is not supported yet.');
+		fail(3, 'This backup is encrypted; the installer decrypts it with its password before conversion.');
 
 	let root;
 
@@ -94,7 +94,17 @@ function parse_args(args) {
 
 			o.maps[m[1]] = m[2];
 		}
-		else if (a in [ '--config', '--inventory', '--out', '--zoneinfo', '--sha256', '--source', '--catalog' ]) {
+		else if (a == '--dhcp' || a == '--dns' || a == '--luci-kea') {
+			let v = args[++i] ?? '';
+			let ok = { '--dhcp': [ 'kea', 'dnsmasq' ], '--dns': [ 'unbound', 'dnsmasq' ], '--luci-kea': [ 'yes', 'no' ] }[a];
+
+			if (!(v in ok))
+				fail(2, `Invalid ${a} value: ${v}`);
+
+			o[substr(a, 2)] = v;
+		}
+		else if (a in [ '--config', '--inventory', '--out', '--zoneinfo', '--sha256', '--source', '--catalog',
+			'--source-macs' ]) {
 			o[substr(a, 2)] = args[++i];
 		}
 		else {
@@ -143,10 +153,29 @@ function cmd_analyze(args) {
 		fail(2, e.message);
 	}
 
+	let source_macs = null;
+
+	if (o['source-macs'] != null) {
+		let text = readfile(o['source-macs']);
+
+		if (text == null)
+			fail(2, 'The source MAC list is unreadable.');
+
+		try {
+			source_macs = parse_source_macs(text);
+		}
+		catch (e) {
+			fail(2, e.message);
+		}
+	}
+
 	let ports = physical_ports(model);
-	let mapping = map_ports(ports, nics, o.maps);
+	let mapping = map_ports(ports, nics, o.maps, source_macs);
 	let catalog = load_catalog(o.catalog);
-	let result = translate(model, mapping, { zoneinfo: load_zoneinfo(o.zoneinfo), catalog });
+	let result = translate(model, mapping, {
+		zoneinfo: load_zoneinfo(o.zoneinfo), catalog,
+		dhcp: o.dhcp, dns: o.dns, luci_kea: o['luci-kea'] == null ? null : (o['luci-kea'] == 'yes'),
+	});
 
 	mkdir(o.out);
 
@@ -168,10 +197,13 @@ function cmd_analyze(args) {
 			external: filter(result.packages.external, (e) => e.use == 'required'),
 		},
 		rescue: { ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+		backends: result.backends,
 	};
 
 	let lines = [];
-	let worst = 'inferred';
+	// exact when every port is exact; any inferred port makes it inferred,
+	// a manual choice makes it manual, and an unmapped port unresolved.
+	let worst = 'exact';
 
 	for (let port in sort(keys(ports))) {
 		let m = mapping.ports[port];
@@ -181,7 +213,9 @@ function cmd_analyze(args) {
 			plan.ports[port] = { mac: m.mac, ifname: m.ifname, level: m.level };
 			push(lines, join('|', [ port, roles, m.ifname, m.mac, m.driver, m.level, m.carrier ? '1' : '0', clean(m.note) ]));
 
-			if (m.level == 'manual' && worst == 'inferred')
+			if (m.level == 'inferred' && worst == 'exact')
+				worst = 'inferred';
+			else if (m.level == 'manual' && worst in [ 'exact', 'inferred' ])
 				worst = 'manual';
 		}
 		else if (port in mapping.disabled) {
@@ -234,6 +268,11 @@ function cmd_analyze(args) {
 		first_error: mapping.errors[0] ?? '',
 		packages_required: length(pk.required),
 		packages_recommended: length(pk.recommended),
+		dhcp_source: result.backends.dhcp_source,
+		dhcp_backend: result.backends.dhcp,
+		luci_kea: result.backends.luci_kea ? 'yes' : 'no',
+		dns_source: result.backends.dns_source,
+		dns_backend: result.backends.dns,
 	};
 
 	writefile(`${o.out}/summary.txt`, join('', map(keys(summary), (k) => `${k}=${clean(summary[k])}\n`)));

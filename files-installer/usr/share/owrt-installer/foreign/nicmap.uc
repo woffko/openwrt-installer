@@ -1,6 +1,8 @@
 // Map FreeBSD interface names from pfSense/OPNsense to Linux network devices.
 //
 // Evidence levels:
+//   exact     the old system's own boot log names the port with this MAC
+//             address (read from the disk of the installed firewall)
 //   manual    explicit user selection or --nic-map override
 //   inferred  same hardware: Linux driver -> FreeBSD driver family, unit
 //             number from depth-first PCI order (sysfs device path order)
@@ -155,9 +157,32 @@ export function family_note(driver) {
 	return fam ? join('/', fam.names) : null;
 };
 
+// Parse "port|mac" lines taken from the boot log of the old system. The last
+// line for a port wins (the log may hold several boots).
+export function parse_source_macs(text) {
+	let macs = {};
+
+	for (let line in split(text ?? '', '\n')) {
+		line = trim(line);
+
+		if (line == '')
+			continue;
+
+		let m = match(line, /^([a-z][a-z0-9]{0,14}[0-9])\|([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})$/);
+
+		if (!m)
+			die(`Invalid source MAC line: ${line}`);
+
+		macs[m[1]] = lc(m[2]);
+	}
+
+	return macs;
+};
+
 // ports: { freebsd_port: [ interface keys ] }
 // overrides: { freebsd_port: "mac" | "ifname" | "none" }
-export function map_ports(ports, nics, overrides) {
+// source_macs: { freebsd_port: "mac" } from the old system's boot log
+export function map_ports(ports, nics, overrides, source_macs) {
 	let predicted = predict(nics);
 	let result = { ports: {}, unresolved: [], errors: [], disabled: [] };
 	let used = {};
@@ -191,6 +216,10 @@ export function map_ports(ports, nics, overrides) {
 			}
 
 			entry = { nic, level: 'manual', note: 'selected by the user' };
+		}
+		else if (source_macs?.[port] && by_ref(source_macs[port])) {
+			entry = { nic: by_ref(source_macs[port]), level: 'exact',
+				note: 'MAC address from the boot log of the old system' };
 		}
 		else if (predicted[port]) {
 			let p = predicted[port];
