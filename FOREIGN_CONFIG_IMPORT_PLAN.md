@@ -980,6 +980,21 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
   packages (18 MiB) for the features wireguard, openvpn, bonding, ddns,
   ddns-cloudflare, upnp, lldp, iperf, wol, multiwan, kea, kea-luci,
   unbound, ipsec, shaper, snmp, and mdns.
+- Release tooling: `scripts/release-candidate-lib.sh` rejected the files of
+  the offline package bundle (added in phase 2) as unexpected ignored
+  runtime files, so no candidate could be frozen from a build that carries
+  the bundle. The allowlist now accepts the bundle index, its manifests,
+  package indexes, and package files, and still rejects any other file in
+  the bundle directory (`make release-gate-smoke`). On the clean phase 3
+  ISO, the candidate checks that do not depend on frozen metadata pass with
+  the library functions of the gate: repository and runtime trees clean,
+  `output/sha256sums.txt`, manifest commit equal to `HEAD` with
+  `build_dirty=false`, matching version strings, the manifest embedded in
+  the ISO, and runtime files unchanged since the build. `make
+  freeze-candidate` and `make release-gate` themselves refuse the
+  development version `v1.0-beta.3-dev` by design and need the physical
+  hardware report, which remains pending; no candidate metadata is written
+  under `release/`.
 - Not done: attaching the image as a VHD in Windows needs administrator
   rights (see 3.3); 3.9 (CARP) is out of scope for this phase.
 

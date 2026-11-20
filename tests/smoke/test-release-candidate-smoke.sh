@@ -58,6 +58,7 @@ cat > "$repo/.gitignore" <<'EOF'
 /files-installer/usr/share/owrt-installer/target.img.gz
 /files-installer/usr/share/owrt-installer/98-installer-network
 /files-installer/usr/share/owrt-installer/storage-guard/
+/files-installer/usr/share/owrt-installer/foreign-packages/
 EOF
 
 mkdir -p "$repo/files-installer/usr/share/owrt-installer/storage-guard"
@@ -75,6 +76,15 @@ for generated_guard in \
 	printf 'generated guard asset\n' > \
 		"$repo/files-installer/usr/share/owrt-installer/storage-guard/$generated_guard"
 done
+
+# Offline package bundle as written by build-foreign-bundle.sh.
+bundle_fixture="$repo/files-installer/usr/share/owrt-installer/foreign-packages"
+mkdir -p "$bundle_fixture/external" "$bundle_fixture/packages_x86_64_base"
+printf 'generated bundle index\n' > "$bundle_fixture/bundle.txt"
+printf 'generated external manifest\n' > "$bundle_fixture/external/manifest.txt"
+printf 'generated package\n' > "$bundle_fixture/external/mwan3-3.7_beta2-r1.apk"
+printf 'generated index\n' > "$bundle_fixture/packages_x86_64_base/packages.adb"
+printf 'generated package\n' > "$bundle_fixture/packages_x86_64_base/zlib-1.3.1-r1.apk"
 
 # The fixture xorriso exposes the manifest sidecar associated with its fake ISO.
 cat > "$repo/build/host-tools/usr/bin/xorriso" <<'EOF'
@@ -231,6 +241,11 @@ printf 'unexpected generated helper\n' > \
 expect_rejected 'unexpected ignored storage guard helper' \
 	"$verifier" "$metadata_rel" "$report"
 rm -f "$repo/files-installer/usr/share/owrt-installer/storage-guard/unexpected-helper"
+
+printf 'unexpected bundle hook\n' > "$bundle_fixture/packages_x86_64_base/postinst.sh"
+expect_rejected 'unexpected file in the offline package bundle' \
+	"$verifier" "$metadata_rel" "$report"
+rm -f "$bundle_fixture/packages_x86_64_base/postinst.sh"
 
 printf '# tracked change\n' >> "$repo/files-installer/usr/sbin/owrt-install"
 expect_rejected 'tracked runtime change' "$verifier" "$metadata_rel" "$report"

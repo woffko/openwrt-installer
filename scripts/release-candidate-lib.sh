@@ -155,6 +155,14 @@ candidate_unexpected_ignored_runtime() {
 			files-installer/usr/share/owrt-installer/storage-guard/sysupgrade-wrapper|\
 			files-installer/usr/share/owrt-installer/storage-guard/upgrade-guard)
 				;;
+			# build-foreign-bundle.sh recreates the offline package bundle on
+			# every build and verifies it; only its index, manifests, and
+			# package files are expected there.
+			files-installer/usr/share/owrt-installer/foreign-packages/bundle.txt|\
+			files-installer/usr/share/owrt-installer/foreign-packages/external/manifest.txt|\
+			files-installer/usr/share/owrt-installer/foreign-packages/*/packages.adb|\
+			files-installer/usr/share/owrt-installer/foreign-packages/*/*.apk)
+				;;
 			*) printf '%s\n' "$ignored_path" ;;
 		esac
 	done
