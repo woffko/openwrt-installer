@@ -320,7 +320,10 @@ export function emit_kea(ctx) {
 	}
 
 	let conf = { Dhcp4: {
-		'interfaces-config': { interfaces: devices, 'dhcp-socket-type': 'raw' },
+		// A Kea started before its interfaces are ready may keep running
+		// without a socket; retry for up to two minutes.
+		'interfaces-config': { interfaces: devices, 'dhcp-socket-type': 'raw',
+			'service-sockets-max-retries': 60, 'service-sockets-retry-wait-time': 2000 },
 		'control-socket': { 'socket-type': 'unix', 'socket-name': 'kea4-ctrl-socket' },
 		'lease-database': { type: 'memfile', 'lfc-interval': 3600 },
 		'valid-lifetime': lifetime ?? 7200,

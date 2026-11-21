@@ -1064,6 +1064,8 @@ for s in conf["subnet4"]:
           " ".join(r["hw-address"] + "=" + r["ip-address"] for r in s.get("reservations", [])))
 assert "name" not in conf["lease-database"]
 assert conf["loggers"][0]["output-options"] == [{"output": "syslog"}]
+ifc = conf["interfaces-config"]
+assert ifc["service-sockets-max-retries"] == 60 and ifc["service-sockets-retry-wait-time"] == 2000, ifc
 svc = [o for o in plan["ops"] if o.get("op") == "service"]
 print("service", " ".join(o["name"] + ":" + o["action"] for o in svc))
 EOF
