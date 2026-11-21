@@ -966,6 +966,16 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
   name only while the host holds a lease; the converter now sets
   `dns '1'` on static leases when the source registered them, and
   `nas.lab.example` resolved after that change.
+- Kea socket retries (2026-11-21, `evidence/phase3-kea-retries/`): a Kea
+  DHCPv4 server started at boot before its interfaces are ready can keep
+  running without a socket (reported by the luci-app-kea project for
+  OpenWrt 25.12.6 with Kea 3.0.4: no socket after 2 of 7 boots without
+  retries), and the hotplug restart then sees a running process. The
+  generated `kea-dhcp4.conf` now sets `service-sockets-max-retries` 60 and
+  `service-sockets-retry-wait-time` 2000. Run A repeated from the
+  v1.0-beta.3 ISO: in six consecutive boots kea-dhcp4 held its packet
+  sockets and `kea-dhcp4 -t` accepted the file; the LAN client got
+  `192.168.1.100` from the pool and the reservation `192.168.1.50`.
 - Finding from run B (first attempt): OpenWrt's BusyBox `tr` has no
   character classes (`[:upper:]`, `[:blank:]` are taken literally), which
   broke the configuration history listing on UFS and would have broken the
