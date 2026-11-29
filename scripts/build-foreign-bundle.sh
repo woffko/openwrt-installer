@@ -84,17 +84,26 @@ if [ -n "$externals" ]; then
 		grep -q "^$name|" "$ext_src/manifest.txt" ||
 			die "External package $name is not in $ext_src/manifest.txt"
 	done
-	# Official dependencies of each external package, from its metadata.
+	# Official dependencies of each external package, from its metadata. A
+	# virtual dependency (one that several official packages provide, such
+	# as "ip") is replaced by the provider that the catalog names for it in
+	# "dep_providers", because apk installs no virtual name by itself.
 	ext_deps_dir="$BUILD_DIR/foreign-bundle-extdeps"
 	rm -rf "$ext_deps_dir"
 	mkdir -p "$ext_deps_dir"
 	for name in $externals; do
 		file="$(awk -F'|' -v n="$name" '$1 == n { print $2 }' "$ext_src/manifest.txt")"
 		"$IMAGEBUILDER_DIR/staging_dir/host/bin/apk" adbdump "$ext_src/$file" | python3 -I -c '
+import json
 import re
 import sys
 
 externals = set(sys.argv[1].split())
+providers = json.load(open(sys.argv[2]))["external"][sys.argv[3]].get("dep_providers", {})
+NAME = re.compile(r"^[a-z0-9][a-z0-9._+-]*$")
+for virtual, provider in providers.items():
+    if not NAME.match(virtual) or not isinstance(provider, str) or not NAME.match(provider):
+        raise SystemExit(f"invalid dep_providers entry of {sys.argv[3]}")
 deps = set()
 in_depends = False
 for line in sys.stdin:
@@ -107,10 +116,11 @@ for line in sys.stdin:
             in_depends = False
             continue
         dep = re.split(r"[<>=~]", m.group(1))[0]
+        dep = providers.get(dep, dep)
         if dep and dep not in externals:
             deps.add(dep)
 print(" ".join(sorted(deps)))
-' "$externals" > "$ext_deps_dir/$name"
+' "$externals" "$catalog" "$name" > "$ext_deps_dir/$name"
 		ext_deps="$ext_deps $(cat "$ext_deps_dir/$name")"
 	done
 	packages="$(printf '%s %s\n' "$packages" "$ext_deps" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')"

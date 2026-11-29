@@ -9,6 +9,10 @@
 #   build "sdk-luci"  the same for a LuCI application, built inside the
 #                     SDK's LuCI feed so that its luci.mk include resolves;
 #   build "release"   a released package file pinned by SHA-256.
+# An SDK entry may name "subdir", the package directory inside a feed
+# repository that holds several packages, and "build_libs", base feed
+# libraries that the SDK compiles first because the package builds against
+# them.
 # Entries without "build" are recommendations only and are skipped.
 #
 # Output: build/external-packages/
@@ -41,23 +45,33 @@ HEX64 = re.compile(r'^[0-9a-f]{64}$')
 HEX40 = re.compile(r'^[0-9a-f]{40}$')
 REPO = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')
 ASSET = re.compile(r'^[A-Za-z0-9._+-]+\.apk$')
+SUBDIR = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 for name, e in sorted(catalog["external"].items()):
     build = e.get("build")
     if not build:
         continue
     if not NAME.match(name) or not REPO.match(e.get("repo", "")) or not ASSET.match(e.get("asset", "")):
         raise SystemExit(f"invalid external entry {name}")
+    subdir = e.get("subdir", "")
+    libs = e.get("build_libs", [])
     if build in ("sdk", "sdk-luci"):
         if not HEX40.match(e.get("commit", "")) or not HEX64.match(e.get("source_sha256", "")):
             raise SystemExit(f"external {name} needs commit and source_sha256")
+        if subdir and not SUBDIR.match(subdir):
+            raise SystemExit(f"external {name} has an invalid subdir")
+        if not isinstance(libs, list) or not all(isinstance(x, str) and NAME.match(x) for x in libs):
+            raise SystemExit(f"external {name} has invalid build_libs")
         ref, digest = e["commit"], e["source_sha256"]
     elif build == "release":
         if not HEX64.match(e.get("sha256", "")) or not e.get("tag"):
             raise SystemExit(f"external {name} needs tag and sha256")
+        if subdir or libs:
+            raise SystemExit(f"external {name}: subdir and build_libs apply to SDK builds only")
         ref, digest = e["tag"], e["sha256"]
     else:
         raise SystemExit(f"external {name} has unknown build {build}")
-    print("|".join([name, build, e["repo"], ref, digest, e["asset"], e.get("license", "unknown")]))
+    print("|".join([name, build, e["repo"], ref, digest, e["asset"], e.get("license", "unknown"),
+                    subdir, ",".join(libs)]))
 EOF
 )"
 
@@ -69,10 +83,13 @@ mkdir -p "$out/sources"
 
 need_luci=0
 sdk_entries=""
-while IFS='|' read -r name build repo ref digest asset license; do
+build_libs=""
+while IFS='|' read -r name build repo ref digest asset license subdir libs; do
 	case "$build" in
 		sdk|sdk-luci)
-			archive="$cache/$name-$ref.tar.gz"
+			# One archive per repository and commit, shared by the packages
+			# of a feed repository.
+			archive="$cache/$(printf '%s' "$repo" | tr '/' '_')-$ref.tar.gz"
 			if [ ! -s "$archive" ]; then
 				log "Fetching $repo at $ref"
 				curl -fsSL --retry 3 -o "$archive.part" "https://github.com/$repo/archive/$ref.tar.gz"
@@ -80,9 +97,16 @@ while IFS='|' read -r name build repo ref digest asset license; do
 			fi
 			printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - >/dev/null ||
 				die "Source archive checksum mismatch for $name: $archive"
-			cp "$archive" "$out/sources/"
+			cp "$archive" "$out/sources/$name-$ref.tar.gz"
 			[ "$build" != "sdk-luci" ] || need_luci=1
-			sdk_entries="$sdk_entries $name:$build"
+			# name:build:ref:subdir; none of them contains a colon.
+			sdk_entries="$sdk_entries $name:$build:$ref:$subdir"
+			for lib in $(printf '%s' "$libs" | tr ',' ' '); do
+				case " $build_libs " in
+					*" $lib "*) ;;
+					*) build_libs="$build_libs $lib" ;;
+				esac
+			done
 			;;
 		release)
 			tag="$ref"
@@ -103,6 +127,23 @@ done <<EOF
 $entries
 EOF
 
+# entry_field ITEM N: field N (1-4) of an sdk_entries item.
+entry_field() {
+	printf '%s\n' "$1" | cut -d: -f"$2"
+}
+
+# extract_package ARCHIVE DEST SUBDIR: unpack the package directory of a
+# source archive (its top directory, or SUBDIR below it) into DEST.
+extract_package() {
+	if [ -z "$3" ]; then
+		tar -xzf "$1" -C "$2" --strip-components=1
+	else
+		top="$(tar -tzf "$1" | head -n 1 | cut -d/ -f1)"
+		tar -xzf "$1" -C "$2" --strip-components=2 "$top/$3"
+	fi
+	[ -f "$2/Makefile" ] || die "No package Makefile in $1${3:+ at $3}"
+}
+
 if [ -n "$sdk_entries" ]; then
 	log "Preparing the SDK for external packages"
 	# errexit stays active inside the subshell only when its status is not tested.
@@ -112,8 +153,8 @@ if [ -n "$sdk_entries" ]; then
 		cd "$SDK_DIR"
 		# Undo replacements of a previous run before the feeds are synchronized.
 		for item in $sdk_entries; do
-			name="${item%%:*}"
-			if [ -d "feeds/luci/.git" ] && [ "${item#*:}" = "sdk-luci" ]; then
+			name="$(entry_field "$item" 1)"
+			if [ -d "feeds/luci/.git" ] && [ "$(entry_field "$item" 2)" = "sdk-luci" ]; then
 				rm -rf "feeds/luci/applications/$name"
 				git -C feeds/luci checkout -q -- "applications/$name" 2>/dev/null || :
 			fi
@@ -125,35 +166,37 @@ if [ -n "$sdk_entries" ]; then
 			./scripts/feeds update base packages
 		fi
 		./scripts/feeds install libnetfilter-conntrack libmnl libnfnetlink
+		# shellcheck disable=SC2086 # Library names were validated.
+		[ -z "$build_libs" ] || ./scripts/feeds install $build_libs
 		[ "$need_luci" = "0" ] || ./scripts/feeds install luci-base
 
 		for item in $sdk_entries; do
-			name="${item%%:*}"
-			build="${item#*:}"
-			archive="$(find "$out/sources" -name "$name-*.tar.gz" | head -n 1)"
-			case "$build" in
+			name="$(entry_field "$item" 1)"
+			archive="$out/sources/$name-$(entry_field "$item" 3).tar.gz"
+			subdir="$(entry_field "$item" 4)"
+			case "$(entry_field "$item" 2)" in
 				sdk)
 					mkdir -p "package/owrt-ext-$name"
-					tar -xzf "$archive" -C "package/owrt-ext-$name" --strip-components=1
+					extract_package "$archive" "package/owrt-ext-$name" "$subdir"
 					;;
 				sdk-luci)
 					rm -rf "feeds/luci/applications/$name"
 					mkdir -p "feeds/luci/applications/$name"
-					tar -xzf "$archive" -C "feeds/luci/applications/$name" --strip-components=1
+					extract_package "$archive" "feeds/luci/applications/$name" "$subdir"
 					;;
 			esac
 		done
 		if [ "$need_luci" = "1" ]; then
 			./scripts/feeds update -i luci
 			for item in $sdk_entries; do
-				[ "${item#*:}" = "sdk-luci" ] || continue
-				./scripts/feeds install -p luci "${item%%:*}"
+				[ "$(entry_field "$item" 2)" = "sdk-luci" ] || continue
+				./scripts/feeds install -p luci "$(entry_field "$item" 1)"
 			done
 		fi
 
 		: > .config
 		for item in $sdk_entries; do
-			printf 'CONFIG_PACKAGE_%s=m\n' "${item%%:*}" >> .config
+			printf 'CONFIG_PACKAGE_%s=m\n' "$(entry_field "$item" 1)" >> .config
 		done
 		make defconfig >/dev/null
 
@@ -164,10 +207,13 @@ if [ -n "$sdk_entries" ]; then
 		make package/feeds/base/libmnl/compile NO_DEPS=1 V=s
 		make package/feeds/base/libnfnetlink/compile NO_DEPS=1 V=s
 		make package/feeds/base/libnetfilter-conntrack/compile NO_DEPS=1 V=s
+		for lib in $build_libs; do
+			make "package/feeds/base/$lib/compile" NO_DEPS=1 V=s
+		done
 		[ "$need_luci" = "0" ] || make package/feeds/luci/luci-base/host/compile V=s
 		for item in $sdk_entries; do
-			name="${item%%:*}"
-			case "${item#*:}" in
+			name="$(entry_field "$item" 1)"
+			case "$(entry_field "$item" 2)" in
 				sdk) make "package/owrt-ext-$name/compile" NO_DEPS=1 V=s ;;
 				# Upstream derives the LuCI version from the build year; pin it.
 				sdk-luci) make "package/feeds/luci/$name/compile" PKG_SRC_PREFIX=26.999 NO_DEPS=1 V=s ;;
@@ -178,7 +224,7 @@ if [ -n "$sdk_entries" ]; then
 	set -e
 	[ "$build_status" -eq 0 ] || die "External package build failed; see $out/sdk-build.log"
 
-	while IFS='|' read -r name build repo ref digest asset license; do
+	while IFS='|' read -r name build repo ref digest asset license _subdir _libs; do
 		case "$build" in sdk|sdk-luci) ;; *) continue ;; esac
 		built="$(find "$SDK_DIR/bin" -type f -name "$asset" | head -n 1)"
 		[ -s "$built" ] || die "Expected package $asset was not built for $name"
