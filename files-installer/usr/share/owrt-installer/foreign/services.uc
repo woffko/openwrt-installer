@@ -424,6 +424,8 @@ function emit_packages(ctx) {
 
 		if (status == 'package' && e.feature)
 			ctx.recommend(e.feature);
+		else if (status == 'installed' && e.feature)
+			ctx.need(e.feature);
 
 		if (e.feature)
 			seen[e.feature] = true;
@@ -444,6 +446,8 @@ function emit_packages(ctx) {
 
 		if (status == 'package' && e.feature)
 			ctx.recommend(e.feature);
+		else if (status == 'installed' && e.feature)
+			ctx.need(e.feature);
 
 		push(ctx.packages_report, { name: e.label ?? f, status, feature: e.feature, note: e.note, core: true });
 	}

@@ -16,32 +16,42 @@ Status values:
 - **package recommended**: an OpenWrt equivalent exists, but its settings are
   not converted. The packages are listed in the import report and are not
   installed automatically.
+- **packages installed**: the settings are not converted, but the installer
+  installs the packages offline, disabled, so that the function can be set
+  up by hand without a network.
 - **built in**: OpenWrt provides the function in the base system.
 - **no equivalent**: nothing comparable is packaged for OpenWrt; the item is
   only reported.
 
-Only the packages needed by converted settings are installed. The installer
-image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`.
+Only the packages needed by converted settings, or by a feature with
+packages installed, are installed. The installer
+image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`, `ha`, `ha-kea`.
 The bundle consists of the official signed feed indexes and package files of
 the embedded OpenWrt release (`scripts/build-foreign-bundle.sh`), so apk
 verifies them with the OpenWrt release key of the installed system.
 
 ## External packages from woffko repositories
 
-These packages are not in the official feeds. They are listed in the report
-as recommendations with their source; the installer never installs them
-automatically.
+These packages are not in the official feeds. A package with a build or
+release pin (`scripts/build-external-packages.sh`) is in the offline bundle:
+the installer installs it, after its SHA-256 matched the bundle manifest,
+when a bundled feature needs it. The others are listed in the report as
+recommendations with their source.
 
-| Package | Repository | Release | Asset | Maturity |
-| --- | --- | --- | --- | --- |
-| `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta | `mwan3-3.7_beta2-r1.apk` | beta |
-| `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta | `luci-app-mwan3-26.999.3.7_beta2-r1.apk` | beta |
-| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.8.0 | `luci-app-kea-0.8.0-r1.apk` | alpha |
-| `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc |
-| `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc |
-| `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release |
-| `luci-app-mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `luci-app-mqtt-metrics_0.1.0-r8_all.apk` | release |
-| `luci-app-haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | source only | - | source-only |
+| Package | Repository | Release | Asset | Maturity | Bundled |
+| --- | --- | --- | --- | --- | --- |
+| `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta at `60d073ab9d39` | `mwan3-3.7_beta2-r1.apk` | beta | yes |
+| `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta at `2f2d77c59bff` | `luci-app-mwan3-26.999.3.7_beta2-r1.apk` | beta | yes |
+| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.15.2 | `luci-app-kea-0.15.2-r1.apk` | alpha | yes |
+| `ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `ha-cluster-2.0.0-r32.apk` | beta | yes |
+| `owsync` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `owsync-1.3.0-r8.apk` | beta | yes |
+| `luci-app-ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `luci-app-ha-cluster-2.0.0-r20.apk` | beta | yes |
+| `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc | no |
+| `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc | no |
+| `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release | no |
+| `luci-app-mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `luci-app-mqtt-metrics_0.1.0-r8_all.apk` | release | no |
+| `haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `haproxy-advanced-0.2.0-r1.apk` | release | no |
+| `luci-app-haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `luci-app-haproxy-advanced-0.2.0-r1.apk` | release | no |
 
 ## Core features
 
@@ -58,7 +68,7 @@ Features that both products configure without an add-on package.
 | LAGG interfaces | settings converted | `kmod-bonding` |  |
 | Traffic shaper and limiters | settings converted | `sqm-scripts`, `luci-app-sqm`, `kmod-sched-cake` | Uplink bandwidth limits become an SQM CAKE queue on the uplink; queues, classes, and per-host limiters are reported; cake-autorate-rs is recommended for variable links. |
 | Gateway groups | settings converted | `mwan3` (external), `luci-app-mwan3` (external) | Gateway groups, monitoring, the default gateway group, and rules with a gateway become mwan3 interfaces, members, policies, and rules; IPv6 groups are reported. |
-| CARP / high availability | package recommended | `keepalived`, `luci-app-keepalived` |  |
+| CARP / high availability | packages installed | `keepalived`, `ha-cluster` (external), `owsync` (external), `luci-app-ha-cluster` (external) | CARP addresses become plain addresses; the high availability packages are installed for a cluster set up by hand. |
 | Kea DHCP | settings converted | `kea-dhcp4`, `kea-dhcp6`, `kea-uci`, `kea-lfc` | Kea DHCPv4 subnets, pools, options, and reservations stay on Kea (or move to dnsmasq on request); DHCPv6 subnets are reported. |
 | Captive portal | no equivalent |  | Consider opennds or nodogsplash; settings are not converted. |
 | Wake-on-LAN entries | settings converted | `etherwake`, `luci-app-wol` | Entries become etherwake targets for LuCI Wake on LAN. |
@@ -82,8 +92,8 @@ Features that both products configure without an add-on package.
 | `freeradius3` | package recommended | `freeradius3` |  |
 | `frr` | package recommended | `frr`, `frr-zebra`, `frr-bgpd`, `frr-ospfd` |  |
 | `FTP_Client_Proxy` | built in |  | The fw4 conntrack helpers handle FTP. |
-| `haproxy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
-| `haproxy-devel` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
+| `haproxy` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) |  |
+| `haproxy-devel` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) |  |
 | `iperf` | package recommended | `iperf3` |  |
 | `LADVD` | package recommended | `lldpd`, `luci-app-lldpd` |  |
 | `LCDproc` | package recommended | `lcdproc-server` |  |
@@ -145,7 +155,7 @@ Features that both products configure without an add-on package.
 | `os-bind` | package recommended | `bind-server` |  |
 | `os-c-icap` | no equivalent |  |  |
 | `os-cache` | no equivalent |  |  |
-| `os-caddy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) | Caddy is not packaged; HAProxy is the recommended reverse proxy. |
+| `os-caddy` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) | Caddy is not packaged; HAProxy is the recommended reverse proxy. |
 | `os-chrony` | package recommended | `chrony` |  |
 | `os-clamav` | package recommended | `clamav` |  |
 | `os-cloudflared` | package recommended | `cloudflared` |  |
@@ -167,7 +177,7 @@ Features that both products configure without an add-on package.
 | `os-git-backup` | no equivalent |  |  |
 | `os-google-cloud-sdk` | no equivalent |  |  |
 | `os-grid_example` | no equivalent |  |  |
-| `os-haproxy` | package recommended | `haproxy`, `luci-app-haproxy-advanced` (external) |  |
+| `os-haproxy` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) |  |
 | `os-helloworld` | no equivalent |  |  |
 | `os-hw-probe` | no equivalent |  |  |
 | `os-igmp-proxy` | package recommended | `igmpproxy` |  |

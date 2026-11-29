@@ -319,7 +319,9 @@ without luci-app-kea or dnsmasq instead. A source that resolved with Unbound
 keeps Unbound (recursion, DNSSEC, host overrides as local data, domain
 overrides and DNS over TLS as forward zones), or dnsmasq if chosen. With Kea
 and Unbound together, dnsmasq is disabled. Names of DHCP clients reach DNS
-only where the source registered them.
+only where the source registered them. Kea listens on the router's own
+address of each interface, so that the virtual IPs on that interface do not
+make it answer a request more than once.
 
 Passwords of user accounts are never imported. The root password and every
 imported user's password must be set after first boot (LuCI or `passwd`).
@@ -329,12 +331,21 @@ OpenVPN client authentication, IPsec pre-shared keys) are transferred.
 Only the OpenWrt packages that the converted settings need are installed,
 from an offline bundle in the installer image: official packages with the
 signed feed indexes of the embedded release, and packages from outside the
-feeds (mwan3, luci-app-mwan3, luci-app-kea) built from pinned sources or
-pinned by SHA-256, installed only after their checksum matches. Installed
-packages of the source system are mapped to OpenWrt equivalents and listed
-as recommendations; see [FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
+feeds (mwan3, luci-app-mwan3, luci-app-kea 0.15.2, and ha-cluster, owsync,
+and luci-app-ha-cluster from woffko/openwrt-ha-feed) built from pinned
+sources or pinned by SHA-256, installed only after their checksum matches.
+Installed packages of the source system are mapped to OpenWrt equivalents
+and listed as recommendations; see
+[FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
 
-Not converted and reported: CARP high availability, captive portal,
+A source with CARP virtual IPs gets keepalived, ha-cluster, owsync, and the
+LuCI page Services > High Availability installed but disabled (with Kea, also
+Kea's `kea-hook-ha` and `kea-hook-lease-cmds`), so that a cluster can be set
+up by hand without a network. The CARP settings themselves are not
+converted. DHCP lease sync with dnsmasq needs lease-sync and dnsmasq-ha from
+the same feed; they replace the stock dnsmasq and are not installed.
+
+Not converted and reported: CARP high availability settings, captive portal,
 schedules, IPv6 gateway groups, mobile IPsec clients, certificate and EAP
 authentication, route-based IPsec, shaper queues and per-host limiters,
 dynamic alias types (URL tables, GeoIP, host names), and the settings of

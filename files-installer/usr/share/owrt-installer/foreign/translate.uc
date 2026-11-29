@@ -506,7 +506,7 @@ function translate_vips(ctx) {
 		if (v.mode == 'ipalias')
 			ctx.conv(`${label} -> additional address on ${key}.`);
 		else if (v.mode == 'carp')
-			ctx.approx(`${label} -> plain address on ${key}; CARP high availability (VHID ${v.vhid ?? '?'}) is not converted.`);
+			ctx.approx(`${label} -> plain address on ${key}; CARP high availability (VHID ${v.vhid ?? '?'}) is not converted. ha-cluster is installed disabled for a cluster set up under Services > High Availability.`);
 		else
 			ctx.approx(`${label} -> address ${cidr} on ${key}; the router answers for it instead of ${v.mode == 'other' ? 'routing it' : 'proxy ARP'}.`);
 	}
@@ -841,6 +841,11 @@ export function translate(model, mapping, opts) {
 	mwan.emit(ctx);
 	shaper.emit(ctx);
 	services.emit_late(ctx);
+
+	// A cluster that serves DHCP with Kea replicates leases through Kea's
+	// own high availability hooks.
+	if (ctx.needed.ha && ctx.needed.kea)
+		ctx.need('ha-kea');
 
 	for (let u in model.unsupported_interfaces)
 		if (!(u.device == 'enc0' && ctx.ipsec_zone))

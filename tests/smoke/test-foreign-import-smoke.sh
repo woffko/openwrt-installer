@@ -1043,6 +1043,18 @@ run_phase3_dhcpdns_smoke() {
 			assert_contains "$out/packages.txt" "required|$pkg"
 		done
 		assert_contains "$out/packages.txt" 'external|luci-app-kea'
+		# CARP: the high availability packages are installed disabled, with
+		# Kea's HA hooks where Kea serves DHCP.
+		for pkg in keepalived kea-hook-ha kea-hook-lease-cmds; do
+			assert_contains "$out/packages.txt" "required|$pkg"
+		done
+		for pkg in ha-cluster owsync luci-app-ha-cluster; do
+			assert_contains "$out/packages.txt" "external|$pkg"
+			assert_contains "$p3_dir/$product-dnsmasq-both/packages.txt" "external|$pkg"
+		done
+		assert_contains "$p3_dir/$product-dnsmasq-both/packages.txt" 'required|keepalived'
+		assert_contains "$out/report.txt" 'CARP / high availability: OpenWrt packages installed disabled, settings not converted [ha]'
+		assert_contains "$out/report.txt" 'ha-cluster is installed disabled for a cluster set up under Services > High Availability.'
 		assert_not_contains "$p3_dir/$product-no-luci/packages.txt" 'luci-app-kea'
 		assert_contains "$p3_dir/$product-no-luci/summary.txt" 'luci_kea=no'
 		assert_contains "$p3_dir/$product-dnsmasq-both/summary.txt" 'dhcp_backend=dnsmasq'
@@ -1066,12 +1078,17 @@ assert "name" not in conf["lease-database"]
 assert conf["loggers"][0]["output-options"] == [{"output": "syslog"}]
 ifc = conf["interfaces-config"]
 assert ifc["service-sockets-max-retries"] == 60 and ifc["service-sockets-retry-wait-time"] == 2000, ifc
+# One socket per device: Kea listens on the router's own address, not on
+# every address (virtual IPs included) of the device.
+assert all("/" in i for i in ifc["interfaces"]), ifc
+print("listen", " ".join(ifc["interfaces"]))
 svc = [o for o in plan["ops"] if o.get("op") == "service"]
 print("service", " ".join(o["name"] + ":" + o["action"] for o in svc))
 EOF
 		assert_contains "$p3_dir/$product-kea.txt" '192.168.1.0/24 br-lan 192.168.1.100 - 192.168.1.199 52:54:00:aa:bb:01=192.168.1.50'
 		assert_contains "$p3_dir/$product-kea.txt" '10.10.10.0/24 ${port:igb1}.10 10.10.10.100 - 10.10.10.150'
 		assert_contains "$p3_dir/$product-kea.txt" 'service dnsmasq:disable'
+		assert_contains "$p3_dir/$product-kea.txt" 'listen br-lan/192.168.1.1 ${port:igb1}.10/10.10.10.1'
 		# Multi-WAN with mwan3.
 		assert_contains "$out/report.txt" 'Gateway WAN_DHCP -> mwan3 interface wan: tracks 10.0.2.2 every 1 s, latency 200/500 ms, loss 10/20 %.'
 		assert_contains "$out/report.txt" 'Gateway WAN2_DHCP -> mwan3 interface opt9: tracks 10.9.0.2'

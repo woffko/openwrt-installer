@@ -226,6 +226,7 @@ export function emit_kea(ctx) {
 	let m = ctx.model;
 	let subnets = [];
 	let devices = [];
+	let listening = {};
 	let id = 0;
 	let domain = valid_domain(m.system.domain) ? m.system.domain : null;
 	let lifetime = m.kea?.lifetime;
@@ -307,8 +308,14 @@ export function emit_kea(ctx) {
 
 		push(subnets, subnet);
 
-		if (!(dev in devices))
-			push(devices, dev);
+		// Named alone, a device gets one Kea socket per IPv4 address, and
+		// the virtual IPs of the source become extra addresses here: each
+		// request would be answered once per address. Kea listens on the
+		// router's own address of the interface instead.
+		if (!listening[dev]) {
+			listening[dev] = true;
+			push(devices, `${dev}/${i.ipv4.address}`);
+		}
 
 		ctx.dhcp_on[s.key] = true;
 		ctx.conv(`${s.label} -> Kea subnet ${id} on ${s.key}: ${length(pools)} pool(s), ${length(res)} reservation(s), ${length(opts)} option(s).`);

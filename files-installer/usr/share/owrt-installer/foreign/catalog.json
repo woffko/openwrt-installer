@@ -4,7 +4,8 @@
 	"openwrt": "25.12",
 	"statuses": {
 		"converted": "Settings are converted and the OpenWrt packages are installed.",
-		"package": "The OpenWrt equivalent is installed; its settings must be configured manually.",
+		"package": "An OpenWrt equivalent is recommended in the report; it is not installed and its settings must be configured manually.",
+		"installed": "The OpenWrt packages are installed from the offline bundle, disabled; their settings must be configured manually.",
 		"builtin": "OpenWrt provides this in the base system; nothing is installed.",
 		"none": "No OpenWrt equivalent is available; the item is only reported."
 	},
@@ -22,7 +23,7 @@
 		"acme": { "packages": [ "acme-acmesh", "acme-acmesh-dnsapi", "luci-app-acme" ] },
 		"haproxy": {
 			"packages": [ "haproxy" ],
-			"external": [ "luci-app-haproxy-advanced" ]
+			"external": [ "haproxy-advanced", "luci-app-haproxy-advanced" ]
 		},
 		"iperf": { "packages": [ "iperf3" ] },
 		"wol": { "packages": [ "etherwake", "luci-app-wol" ] },
@@ -32,7 +33,8 @@
 		"shaper": { "packages": [ "sqm-scripts", "luci-app-sqm", "kmod-sched-cake" ], "note": "sqm-scripts 1.7.2 depends on iptables and iptables-mod-ipopt; the piece_of_cake script does not use them." },
 		"autorate": { "packages": [], "external": [ "cake-autorate-rs", "luci-app-cake-autorate-rs" ], "note": "Adjusts the CAKE rate on links with variable bandwidth (LTE, cable)." },
 		"multiwan": { "packages": [], "external": [ "mwan3", "luci-app-mwan3" ], "note": "nftables port of mwan3 by dl12345, built by the project; it replaces the iptables-based mwan3 of the feeds." },
-		"ha": { "packages": [ "keepalived", "luci-app-keepalived" ], "note": "See also woffko/openwrt-ha-feed for configuration and lease synchronization." },
+		"ha": { "packages": [ "keepalived" ], "external": [ "ha-cluster", "owsync", "luci-app-ha-cluster" ], "note": "ha-cluster from woffko/openwrt-ha-feed (keepalived VRRP, owsync configuration sync), installed disabled; set it up under Services > High Availability. DHCP lease sync with dnsmasq needs lease-sync and dnsmasq-ha from the same feed, which replace the stock dnsmasq and are not installed." },
+		"ha-kea": { "packages": [ "kea-hook-ha", "kea-hook-lease-cmds" ], "note": "Kea's own high availability for an ha-cluster that serves DHCP with Kea." },
 		"kea": { "packages": [ "kea-dhcp4", "kea-dhcp6", "kea-uci", "kea-lfc" ] },
 		"kea-luci": { "packages": [], "external": [ "luci-app-kea" ], "note": "LuCI pages for Kea; installed when the user keeps the default choice." },
 		"unbound": { "packages": [ "unbound-daemon", "unbound-control", "luci-app-unbound" ] },
@@ -91,7 +93,7 @@
 		"microcode": { "packages": [ "amd64-microcode", "intel-microcode" ] },
 		"dmidecode": { "packages": [ "dmidecode" ] }
 	},
-	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns" ],
+	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns", "ha", "ha-kea" ],
 	"external": {
 		"mwan3": {
 			"repo": "dl12345/mwan3", "tag": "openwrt-25.12-beta",
@@ -108,10 +110,31 @@
 			"license": "GPL-2.0", "status": "beta"
 		},
 		"luci-app-kea": {
-			"repo": "woffko/luci-app-kea", "tag": "v0.8.0",
-			"asset": "luci-app-kea-0.8.0-r1.apk",
-			"sha256": "63787ff157b5508bc9537a718b9927c9f2046f66c493324fee6dc095a146c19b",
+			"repo": "woffko/luci-app-kea", "tag": "v0.15.2",
+			"asset": "luci-app-kea-0.15.2-r1.apk",
+			"sha256": "98059f0f6c7c8b2c0e8f934335ae62f00695650ab7f457d917e1bb4fa3ccd2e9",
 			"build": "release", "arch": "noarch", "license": "Apache-2.0", "status": "alpha"
+		},
+		"ha-cluster": {
+			"repo": "woffko/openwrt-ha-feed", "tag": "master",
+			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
+			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"build": "sdk", "subdir": "ha-cluster", "dep_providers": { "ip": "ip-full" },
+			"asset": "ha-cluster-2.0.0-r32.apk", "arch": "noarch", "license": "MIT", "status": "beta"
+		},
+		"owsync": {
+			"repo": "woffko/openwrt-ha-feed", "tag": "master",
+			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
+			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"build": "sdk", "subdir": "owsync", "build_libs": [ "libjson-c", "openssl" ],
+			"asset": "owsync-1.3.0-r8.apk", "arch": "x86_64", "license": "MIT", "status": "beta"
+		},
+		"luci-app-ha-cluster": {
+			"repo": "woffko/openwrt-ha-feed", "tag": "master",
+			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
+			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"build": "sdk-luci", "subdir": "luci-app-ha-cluster",
+			"asset": "luci-app-ha-cluster-2.0.0-r20.apk", "arch": "noarch", "license": "Apache-2.0", "status": "beta"
 		},
 		"cake-autorate-rs": {
 			"repo": "woffko/cake-autorate-rs-owrt", "tag": "v1.0-rc27-r323-r131",
@@ -129,9 +152,17 @@
 			"repo": "woffko/mqtt-base-owrt-rs", "tag": "v0.1.0",
 			"asset": "luci-app-mqtt-metrics_0.1.0-r8_all.apk", "arch": "noarch", "status": "release"
 		},
+		"haproxy-advanced": {
+			"repo": "woffko/luci-app-haproxy-advanced", "tag": "v0.2.0",
+			"asset": "haproxy-advanced-0.2.0-r1.apk",
+			"sha256": "2d88a9596edc5ba008afa8c28ea451e66cafb7ca29854d93933d00f9789219e9",
+			"arch": "noarch", "status": "release"
+		},
 		"luci-app-haproxy-advanced": {
-			"repo": "woffko/luci-app-haproxy-advanced", "tag": null,
-			"asset": null, "arch": "noarch", "status": "source-only"
+			"repo": "woffko/luci-app-haproxy-advanced", "tag": "v0.2.0",
+			"asset": "luci-app-haproxy-advanced-0.2.0-r1.apk",
+			"sha256": "1df642320fabb9a73d992f54c8d89701155402a00129d0154765fb5c3f9477b3",
+			"arch": "noarch", "status": "release"
 		}
 	},
 	"core": {
@@ -144,7 +175,7 @@
 		"lagg": { "status": "converted", "feature": "bonding", "label": "LAGG interfaces" },
 		"shaper": { "status": "converted", "feature": "shaper", "label": "Traffic shaper and limiters", "note": "Uplink bandwidth limits become an SQM CAKE queue on the uplink; queues, classes, and per-host limiters are reported; cake-autorate-rs is recommended for variable links." },
 		"gateway-groups": { "status": "converted", "feature": "multiwan", "label": "Gateway groups", "note": "Gateway groups, monitoring, the default gateway group, and rules with a gateway become mwan3 interfaces, members, policies, and rules; IPv6 groups are reported." },
-		"carp": { "status": "package", "feature": "ha", "label": "CARP / high availability" },
+		"carp": { "status": "installed", "feature": "ha", "label": "CARP / high availability", "note": "CARP addresses become plain addresses; the high availability packages are installed for a cluster set up by hand." },
 		"kea": { "status": "converted", "feature": "kea", "label": "Kea DHCP", "note": "Kea DHCPv4 subnets, pools, options, and reservations stay on Kea (or move to dnsmasq on request); DHCPv6 subnets are reported." },
 		"captiveportal": { "status": "none", "label": "Captive portal", "note": "Consider opennds or nodogsplash; settings are not converted." },
 		"wol": { "status": "converted", "feature": "wol", "label": "Wake-on-LAN entries" , "note": "Entries become etherwake targets for LuCI Wake on LAN." }

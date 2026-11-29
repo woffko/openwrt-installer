@@ -753,7 +753,8 @@ Implementation:
   when the user keeps the default choice, pinned by version and SHA-256:
   v0.8.0 (`luci-app-kea-0.8.0-r1.apk`, SHA-256
   `63787ff157b5508bc9537a718b9927c9f2046f66c493324fee6dc095a146c19b`,
-  published 2026-11-20).
+  published 2026-11-20); v0.15.2 since 2026-11-29 (see "Package update"
+  below).
   The installer does not use the `luci.kea` ubus API; its replies change
   between 0.x versions.
 - Acceptance: VIPs answer on the migrated system; a Kea source keeps
@@ -1008,6 +1009,57 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
 - Not done: attaching the image as a VHD in Windows needs administrator
   rights (see 3.3); 3.9 (CARP) is out of scope for this phase.
 
+**Package update (2026-11-29)**
+
+- Checked against upstream on 2026-11-29: OpenWrt 25.12.6 is still the
+  latest stable release, so the embedded image, ImageBuilder, and SDK stay;
+  the official packages of the bundle are fetched from the 25.12.6 feeds
+  at build time. dl12345/mwan3 and luci-app-mwan3 are pinned to the head
+  of `openwrt-25.12-beta` (3.7_beta2, unchanged since 2026-08-11);
+  cake-autorate-rs (r323/r131) and mqtt-metrics (v0.1.0) are the latest
+  releases.
+- luci-app-kea v0.8.0 -> v0.15.2 (`luci-app-kea-0.15.2-r1.apk`, SHA-256
+  `98059f0f6c7c8b2c0e8f934335ae62f00695650ab7f457d917e1bb4fa3ccd2e9`,
+  equal to the GitHub release digest and the downloaded file). It depends
+  on `ucode-mod-socket` (0.9.0) and reads the daemon state over the control
+  socket the converter configures; it no longer stops or disables dnsmasq
+  or odhcpd (0.14.0), which the converter's applier does itself; its
+  setup-from-dnsmasq leaves a converter-written `kea-dhcp4.conf` alone
+  (0.15.0); and it warns for subnet interfaces that Kea does not listen
+  on, which the converter avoids.
+- Kea listening: luci-app-kea 0.15.1 found that a device listed alone in
+  `interfaces-config` gets one raw socket per IPv4 address, so that a
+  device with virtual IPs answers a request once per address
+  (`DHCPSRV_MULTIPLE_RAW_SOCKETS_PER_IFACE`). The converter turns IP alias,
+  proxy ARP, and CARP VIPs into extra addresses, so it now lists each device
+  with the router's own address of the interface (`br-lan/192.168.1.1`,
+  `${port:igb1}.10/10.10.10.1` before port resolution).
+- High availability packages from woffko/openwrt-ha-feed, pinned to
+  `master` at `45c87f76fccd7cf2d96cd8533002eb080f674a25` (source archive
+  SHA-256 `8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd`)
+  and built with the 25.12.6 SDK: `ha-cluster` 2.0.0-r32, `owsync`
+  1.3.0-r8, `luci-app-ha-cluster` 2.0.0-r20. The feed publishes no package
+  repository, so the offline bundle is the only way to get them onto a
+  router without a build host. A source with CARP VIPs now gets the new
+  catalog status "packages installed": keepalived, ha-cluster, owsync, and
+  luci-app-ha-cluster (and `kea-hook-ha`, `kea-hook-lease-cmds` when Kea
+  serves DHCP) are installed, ha-cluster stays disabled (`enabled '0'`, its
+  init script then writes no firewall rules and starts no keepalived), and
+  the CARP VIPs stay plain addresses. `lease-sync` and `dnsmasq-ha` are not
+  bundled: dnsmasq-ha replaces the stock dnsmasq. `kea-dnsmasq-hosts` needs
+  `kea-hook-run-script`, which the 25.12.6 feeds do not have. Converting
+  CARP settings into a cluster remains 3.9.
+- woffko/luci-app-haproxy-advanced now has releases: v0.2.0 with
+  `haproxy-advanced` and `luci-app-haproxy-advanced` (SHA-256 from the
+  release) replaces the source-only recommendation; it is still only
+  recommended, not bundled.
+- Build tooling: `scripts/build-external-packages.sh` takes `subdir` (one
+  package of a feed repository with several) and `build_libs` (base feed
+  libraries compiled first, here `libjson-c` and `openssl` for owsync);
+  `scripts/build-foreign-bundle.sh` takes `dep_providers` for a virtual
+  dependency (`ip` -> `ip-full` for ha-cluster), because apk installs no
+  virtual name by itself.
+
 **3.9 CARP and high availability (optional, 4-6 days)**
 
 - Only when both cluster members are migrated together, because CARP and
@@ -1124,4 +1176,6 @@ Total without 3.9: about 20-25 working days.
   issue #35 did not reproduce, so the beta pin stays.
 - SQM: decided: the `iptables` dependency of sqm-scripts 1.7.2 is accepted;
   `fw4 check` passed with it installed on all four lab runs.
-- High availability (3.9): out of scope for phase 3.
+- High availability (3.9): out of scope for phase 3. Since 2026-11-29 the
+  ha-cluster packages are installed (disabled) for CARP sources; their
+  settings are not converted.

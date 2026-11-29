@@ -307,6 +307,7 @@ function cmd_analyze(args) {
 
 	const STATUS = {
 		converted: 'settings converted', unused: 'not converted (see above)', package: 'OpenWrt package recommended',
+		installed: 'OpenWrt packages installed disabled, settings not converted',
 		builtin: 'built into OpenWrt', none: 'no OpenWrt equivalent', alpha: 'external package (alpha)',
 	};
 
