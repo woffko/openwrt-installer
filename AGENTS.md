@@ -23,7 +23,7 @@
 
 - Current published prerelease: `v1.0-beta.1`.
 - Current published release runtime: `v1.0-beta.1`. It is VM/QEMU validated, but the physical SATA/NVMe compatible-layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, and pre-ERASE power-cycle schema 4 gate remains pending and must not be represented as passed.
-- Current pre-candidate runtime: `v1.0-beta.3`, adding corrected block-aligned OpenWrt branding, negotiated GRUB graphics modes, single-owner VGA/serial console arbitration on top of guarded `CUSTOM_BUILD`, and phase 3 foreign configuration import. Its source and documentation are on `main`; the physical schema 4 gate is pending, so no candidate metadata is frozen and no beta.3 tag or release is published.
+- Current pre-candidate runtime: `v1.0-beta.3`, adding corrected block-aligned OpenWrt branding, negotiated GRUB graphics modes, single-owner VGA/serial console arbitration on top of guarded `CUSTOM_BUILD`, and phase 3 foreign configuration import (offline bundle with luci-app-kea 0.15.2 and the woffko/openwrt-ha-feed packages since 2026-11-29). Its source and documentation are on `main`; the physical schema 4 gate is pending, so no candidate metadata is frozen and no beta.3 tag or release is published.
 - Current hybrid ISO: `output/openwrt-x86-64-installer-hybrid.iso`.
 - Read the current ISO checksum from `output/sha256sums.txt`; verify the published GitHub asset digest separately after upload.
 - Historical `v1.0-alpha.9` candidate metadata remains under `release/`; do not move it.

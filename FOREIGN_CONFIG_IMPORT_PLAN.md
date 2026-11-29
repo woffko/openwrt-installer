@@ -1059,6 +1059,33 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
   `scripts/build-foreign-bundle.sh` takes `dep_providers` for a virtual
   dependency (`ip` -> `ip-full` for ha-cluster), because apk installs no
   virtual name by itself.
+- Image size: the offline bundle grows from 201 packages (18 MiB) to 219
+  (20 MiB) with the features `ha` and `ha-kea`; the hybrid ISO from
+  114,159,616 to 116,209,664 bytes, the raw installer image from
+  69,157,578 to 71,206,840 bytes. The target image was rebuilt from the
+  current package revisions of the 25.12.6 feeds (for example luci-base
+  26.331).
+- Lab acceptance (2026-11-29, `evidence/ha-update/`, ISO of `788bebf`,
+  `build_dirty=false`): run A again (pfSense mixed-c on ZFS with CARP, IP
+  alias, and proxy ARP VIPs, Kea and Unbound kept). Ports mapped `exact`,
+  every package installed offline, nothing pending. keepalived 2.3.3,
+  ha-cluster 2.0.0-r32, owsync 1.3.0-r8, luci-app-ha-cluster 2.0.0-r20,
+  kea-hook-ha and kea-hook-lease-cmds 3.0.4, ip-full, and luci-app-kea
+  0.15.2 installed; lease-sync, dnsmasq-ha, and luci-app-keepalived
+  absent. ha-cluster `enabled '0'`, keepalived, owsync, and lease-sync not
+  running, no cluster or VRRP rules in the firewall, `ubus call ha-cluster
+  status` answers `STOPPED`, `fw4 check` passes. Kea listens on
+  `br-lan/192.168.1.1` and `eth5.10/10.10.10.1` with 2 packet sockets on
+  three boots, where the ISO of `9740e36` had 4 and logged
+  `DHCPSRV_MULTIPLE_RAW_SOCKETS_PER_IFACE` on every boot (br-lan carries
+  `192.168.1.1/24`, the CARP `192.168.1.230/24`, and the proxy ARP
+  `192.168.1.231/32`). The LAN client got `192.168.1.100` from the pool
+  and the reservation `192.168.1.50`, with every Kea offer and allocation
+  logged once per transaction. luci-app-kea reports its setup state as
+  `own` (the converter's file is kept), the daemon reachable over the
+  control socket with ready sockets, no warnings, and the HA hooks
+  present; the LuCI pages of Kea and High Availability return 200 in about
+  20 ms.
 
 **3.9 CARP and high availability (optional, 4-6 days)**
 
