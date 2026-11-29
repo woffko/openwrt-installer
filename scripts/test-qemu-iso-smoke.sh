@@ -1729,7 +1729,11 @@ run_config_import_smoke() {
 	{
 		printf '\r'
 		sleep 1
-		printf 'printf "OWRT_CONFIG_IMPORT_ROOT_MODE="; ls -ld /; printf "OWRT_CONFIG_IMPORT_ETC_MODE="; ls -ld /etc; cat /etc/config/system; cat /etc/config/network; cat /etc/openwrt-installer-release; if [ ! -e /etc/owrt-installer/interface-map ] && [ ! -e /etc/uci-defaults/98-installer-network ]; then echo OWRT_CONFIG_IMPORT_STALE_STATE_""ABSENT=1; fi\r'
+		# Kernel messages of the first boot (kmodloader) share the console:
+		# lower the console log level and write each marker with its value
+		# in one line, so that no message lands between the two.
+		# shellcheck disable=SC2016 # Expanded by the guest shell.
+		printf 'dmesg -n 1; echo "OWRT_CONFIG_IMPORT_ROOT_MODE=$(ls -ld /)"; echo "OWRT_CONFIG_IMPORT_ETC_MODE=$(ls -ld /etc)"; cat /etc/config/system; cat /etc/config/network; cat /etc/openwrt-installer-release; if [ ! -e /etc/owrt-installer/interface-map ] && [ ! -e /etc/uci-defaults/98-installer-network ]; then echo OWRT_CONFIG_IMPORT_STALE_STATE_""ABSENT=1; fi\r'
 	} | nc -N -U "$boot_serial_socket" >/dev/null 2>&1 ||
 		die "Could not query config-import installed system console"
 	wait_for_log_marker "$boot_serial_log" "OWRT_CONFIG_IMPORT_STALE_STATE_ABSENT=1" "$boot_pid" "$QEMU_INSTALL_WAIT"
