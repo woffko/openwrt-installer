@@ -519,12 +519,15 @@ export function emit_firewall(ctx) {
 		});
 	}
 
-	// No masquerading toward the remote subnets.
+	// No masquerading toward the remote subnets. fw4 takes one dest_ip per
+	// nat section and ignores a section whose dest_ip is a list.
 	for (let k in ctx.uplinks ?? []) {
-		ctx.op('firewall', 'add', 'nat', {
-			name: 'IPsec-no-NAT', src: ctx.zone_of[k], dest_ip: ctx.ipsec_zone.subnets, proto: 'all',
-			target: 'ACCEPT', family: 'ipv4',
-		});
+		for (let subnet in ctx.ipsec_zone.subnets) {
+			ctx.op('firewall', 'add', 'nat', {
+				name: 'IPsec-no-NAT', src: ctx.zone_of[k], dest_ip: subnet, proto: 'all',
+				target: 'ACCEPT', family: 'ipv4',
+			});
+		}
 	}
 
 	ctx.conv(`IPsec: IKE (UDP 500/4500) and ESP from ${length(ctx.ipsec_gateways)} peer(s) are allowed and traffic to the remote subnets is not masqueraded, as the source did implicitly.`);

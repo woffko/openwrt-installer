@@ -390,12 +390,36 @@ function add_user(u) {
 	log(`created user ${u.name} (uid ${uid}) without a password; set one with passwd ${u.name}`);
 }
 
+// sysupgrade keeps /etc/config and the configuration files of installed
+// packages. Name the other files of the import, so that they survive too.
+// The source configuration stays out of backups: it holds password hashes.
+let keep = map([ 'applied', 'mapping.txt', 'packages-installed.txt', 'packages-pending.txt', 'report.txt' ],
+	(f) => `/etc/owrt-installer/foreign/${f}`);
+
+function keep_on_upgrade() {
+	let text = readfile(rp('/etc/sysupgrade.conf')) ?? '';
+	let known = split(text, '\n');
+
+	for (let path in keep)
+		if (!(path in known))
+			text = line_add(text, path);
+
+	if (writefile(rp('/etc/sysupgrade.conf'), text) == null)
+		push(warnings, 'could not write /etc/sysupgrade.conf; sysupgrade will not keep every imported file');
+}
+
 for (let o in deferred) {
 	try {
-		if (o.op == 'file')
+		if (o.op == 'file') {
 			write_file(o);
-		else if (o.op == 'user')
+
+			if (o.mode == '0755')
+				push(keep, o.path);
+		}
+		else if (o.op == 'user') {
 			add_user(o);
+			push(keep, `/home/${o.name}/.ssh`);
+		}
 		else if (o.op == 'service')
 			switch_service(o);
 	}
@@ -403,6 +427,8 @@ for (let o in deferred) {
 		push(warnings, `${o.op} ${o.path ?? o.name}: ${e.message}`);
 	}
 }
+
+keep_on_upgrade();
 
 for (let w in warnings)
 	log(`warning: ${w}`);

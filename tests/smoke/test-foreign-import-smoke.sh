@@ -1222,6 +1222,22 @@ EOF
 	assert_contains "$ap/firewall.out" "firewall.@zone[0].subnet='10.71.0.0/24'"
 	assert_contains "$ap/firewall.out" ".name='Allow-IPsec-ESP'"
 	assert_contains "$ap/firewall.out" ".name='IPsec-no-NAT'"
+	# fw4 ignores nat and redirect sections with a list where it takes one value.
+	for fw_plan in "$p3_dir"/*/plan.json; do
+		python3 -I -c 'import json, sys
+single = ("src", "src_ip", "src_dip", "src_port", "src_dport", "dest", "dest_ip", "dest_port", "snat_ip", "snat_port", "device")
+for o in json.load(open(sys.argv[1]))["ops"]:
+    if o.get("config") == "firewall" and o.get("type") in ("nat", "redirect"):
+        for k in single:
+            if isinstance(o["values"].get(k), list):
+                raise SystemExit("%s %s: %s is a list" % (o["type"], o["values"].get("name"), k))' \
+			"$fw_plan" || fail "fw4 would ignore a NAT section of $fw_plan"
+	done
+	for kept in /etc/hotplug.d/iface/90-owrt-foreign-kea /etc/owrt-installer/foreign/report.txt \
+		/etc/owrt-installer/foreign/applied /etc/owrt-installer/foreign/packages-installed.txt /home/netops/.ssh; do
+		grep -Fqx "$kept" "$ap/root/etc/sysupgrade.conf" || fail "sysupgrade would not keep $kept"
+	done
+	assert_not_contains "$ap/root/etc/sysupgrade.conf" "source-config.xml"
 	assert_contains "$ap/firewall.out" ".name='Allow-mDNS-opt5'"
 }
 
