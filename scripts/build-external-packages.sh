@@ -222,7 +222,9 @@ if [ -n "$sdk_entries" ]; then
 		# Build the libraries and host tools the packages compile against,
 		# then the packages without their runtime dependencies: those are
 		# kernel modules and official packages that the SDK would otherwise
-		# repackage on every run.
+		# repackage on every run. NO_DEPS also skips the toolchain package,
+		# which records the libc and libgcc providers in a fresh SDK.
+		make package/toolchain/compile V=s
 		make package/feeds/base/libmnl/compile NO_DEPS=1 V=s
 		make package/feeds/base/libnfnetlink/compile NO_DEPS=1 V=s
 		make package/feeds/base/libnetfilter-conntrack/compile NO_DEPS=1 V=s
