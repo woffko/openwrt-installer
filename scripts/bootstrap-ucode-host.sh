@@ -2,7 +2,7 @@
 
 # Build a host ucode interpreter with the fs, math, and uci modules for the
 # foreign-import smoke tests. Sources are pinned to the commits shipped by the
-# OpenWrt 25.12.6 packages (ucode, libubox, uci) and verified by SHA-256.
+# OpenWrt 25.12.7 packages (ucode, libubox, uci) and verified by SHA-256.
 # No root access is required: when json-c development files are missing, the
 # Debian/Ubuntu packages are downloaded and unpacked into the build tree.
 

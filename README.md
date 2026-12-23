@@ -3,7 +3,7 @@
 [![Smoke](https://github.com/woffko/openwrt-installer/actions/workflows/smoke.yml/badge.svg)](https://github.com/woffko/openwrt-installer/actions/workflows/smoke.yml)
 
 Minimal OpenWrt-based disk installer for x86_64 routers. The project builds an
-OpenWrt `25.12.6` live USB image containing a prebuilt target image. The
+OpenWrt `25.12.7` live USB image containing a prebuilt target image. The
 `owrt-install` wizard writes that payload to an SSD, NVMe, SATA, or virtual
 disk and either keeps, bounds, or expands its ext4 root filesystem. An optional boot-menu path can
 instead download and verify the latest official stable OpenWrt x86 image in
@@ -39,11 +39,11 @@ blocked unless `--allow-removable` is passed explicitly.
 
 ## Host requirements
 
-The build scripts use the official OpenWrt `25.12.6` x86/64 ImageBuilder.
-Install these host commands:
+The build scripts use the official OpenWrt `25.12.7` x86/64 ImageBuilder
+and SDK, both pinned by SHA-256. Install these host commands:
 
 ```text
-curl gzip make sha256sum tar zstd
+curl gzip make patch python3 sha256sum tar zstd
 ```
 
 Hybrid ISO creation additionally requires `fakeroot`, `cpio`, and `xorriso`.
@@ -299,7 +299,8 @@ Converted on first boot:
 - multi-WAN: gateway monitoring, gateway groups (tiers and weights), the
   default gateway group or OPNsense default gateway switching, and rules with
   a gateway become mwan3 interfaces, members, policies, and rules
-  (dl12345/mwan3, the nftables port, built by the project);
+  (dl12345/mwan3, the nftables port, built by the project with the patches in
+  `packages/external-patches/`);
 - IPsec site-to-site tunnels with pre-shared keys (pfSense phase 1/2,
   OPNsense Swanctl connections) as strongswan-swanctl remotes and tunnels,
   with a firewall zone for the remote subnets that takes the rules of the
@@ -331,7 +332,7 @@ OpenVPN client authentication, IPsec pre-shared keys) are transferred.
 Only the OpenWrt packages that the converted settings need are installed,
 from an offline bundle in the installer image: official packages with the
 signed feed indexes of the embedded release, and packages from outside the
-feeds (mwan3, luci-app-mwan3, luci-app-kea 0.15.2, and ha-cluster, owsync,
+feeds (mwan3, luci-app-mwan3, luci-app-kea 0.15.3, and ha-cluster, owsync,
 and luci-app-ha-cluster from woffko/openwrt-ha-feed) built from pinned
 sources or pinned by SHA-256, installed only after their checksum matches.
 Installed packages of the source system are mapped to OpenWrt equivalents

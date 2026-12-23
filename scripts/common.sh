@@ -13,7 +13,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_DIR/output}"
 # and make GNU find reject -execdir during rootfs preparation.
 PATH="$BUILD_DIR/host-tools/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
-OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.6}"
+OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.7}"
 INSTALLER_VERSION="${INSTALLER_VERSION:-v1.0-beta.3}"
 PROFILE="generic"
 IMAGE_TYPE="ext4-combined-efi"
@@ -25,12 +25,20 @@ IMAGEBUILDER_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targ
 IMAGEBUILDER_SHA256_25_12_5="313221253d9bac534e4a4ee6492a4941b4ba0f43200eceb8d16a4785470ae9df"
 # shellcheck disable=SC2034 # Used by scripts that source this file.
 IMAGEBUILDER_SHA256_25_12_6="a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b"
+# shellcheck disable=SC2034 # Used by scripts that source this file.
+IMAGEBUILDER_SHA256_25_12_7="84464235e60b2da69131508881e353946ec9d4d9c2003cd5bad32094c69e271c"
 # OpenWrt SDK of the embedded release, used for project-built packages.
 SDK_NAME="openwrt-sdk-${OPENWRT_VERSION}-x86-64_gcc-14.3.0_musl.Linux-x86_64"
 SDK_ARCHIVE="$BUILD_DIR/cache/$SDK_NAME.tar.zst"
 SDK_DIR="$BUILD_DIR/$SDK_NAME"
 SDK_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/x86/64/$SDK_NAME.tar.zst"
-SDK_SHA256="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"
+SDK_SHA256_25_12_6="1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc"
+SDK_SHA256_25_12_7="361302a2b1b006e4391155ad604f14f394f6e2d7ce6e196a959c786158e5dde7"
+case "$OPENWRT_VERSION" in
+	25.12.6) SDK_SHA256="$SDK_SHA256_25_12_6" ;;
+	25.12.7) SDK_SHA256="$SDK_SHA256_25_12_7" ;;
+	*) SDK_SHA256="" ;;
+esac
 
 log() {
 	printf '[owrt-installer] %s\n' "$*" >&2
@@ -65,6 +73,7 @@ ensure_sdk() {
 	require_cmd sha256sum
 	require_cmd tar
 	[ -x "$sdk_zstd" ] || die "Local zstd is missing. Run: make iso-host-tools"
+	[ -n "$SDK_SHA256" ] || die "No pinned SDK checksum for OpenWrt $OPENWRT_VERSION"
 	mkdir -p "$BUILD_DIR/cache"
 	if [ ! -s "$SDK_ARCHIVE" ]; then
 		log "Downloading OpenWrt SDK $OPENWRT_VERSION"
