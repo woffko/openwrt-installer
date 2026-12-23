@@ -31,7 +31,7 @@
 		"bandwidth-per-host": { "packages": [ "nlbwmon", "luci-app-nlbwmon" ] },
 		"statistics": { "packages": [ "luci-app-statistics" ] },
 		"shaper": { "packages": [ "sqm-scripts", "luci-app-sqm", "kmod-sched-cake" ], "note": "sqm-scripts 1.7.2 depends on iptables and iptables-mod-ipopt; the piece_of_cake script does not use them." },
-		"autorate": { "packages": [], "external": [ "cake-autorate-rs", "luci-app-cake-autorate-rs" ], "note": "Adjusts the CAKE rate on links with variable bandwidth (LTE, cable)." },
+		"autorate": { "packages": [], "external": [ "speedtest-go", "cake-autorate-rs", "luci-app-cake-autorate-rs" ], "note": "Adjusts the CAKE rate on links with variable bandwidth (LTE, cable). Install the three packages together: the feed's speedtest-go is too old for the daemon." },
 		"multiwan": { "packages": [], "external": [ "mwan3", "luci-app-mwan3" ], "note": "nftables port of mwan3 by dl12345, built by the project; it replaces the iptables-based mwan3 of the feeds." },
 		"ha": { "packages": [ "keepalived" ], "external": [ "ha-cluster", "owsync", "luci-app-ha-cluster" ], "note": "ha-cluster from woffko/openwrt-ha-feed (keepalived VRRP, owsync configuration sync), installed disabled; set it up under Services > High Availability. DHCP lease sync with dnsmasq needs lease-sync and dnsmasq-ha from the same feed, which replace the stock dnsmasq and are not installed." },
 		"ha-kea": { "packages": [ "kea-hook-ha", "kea-hook-lease-cmds" ], "note": "Kea's own high availability for an ha-cluster that serves DHCP with Kea." },
@@ -137,6 +137,10 @@
 			"source_sha256": "36d08f970478a41ccddd69e8ccd9110bad3d486c3ee5811eaa392ef84df59949",
 			"build": "sdk-luci", "subdir": "luci-app-ha-cluster",
 			"asset": "luci-app-ha-cluster-2.0.0-r21.apk", "arch": "noarch", "license": "Apache-2.0", "status": "beta"
+		},
+		"speedtest-go": {
+			"repo": "woffko/cake-autorate-rs-owrt", "tag": "v1.0-rc27-r323-r131",
+			"asset": "speedtest-go-1.7.10-r7_openwrt-25.12_x86_64.apk", "arch": "x86_64", "status": "rc"
 		},
 		"cake-autorate-rs": {
 			"repo": "woffko/cake-autorate-rs-owrt", "tag": "v1.0-rc27-r323-r131",

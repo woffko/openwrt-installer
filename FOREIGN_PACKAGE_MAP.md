@@ -47,6 +47,7 @@ built with the files of `packages/external-patches/`.
 | `ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `ha-cluster-2.0.0-r33.apk` | beta | yes |
 | `owsync` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `owsync-1.3.0-r8.apk` | beta | yes |
 | `luci-app-ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `luci-app-ha-cluster-2.0.0-r21.apk` | beta | yes |
+| `speedtest-go` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `speedtest-go-1.7.10-r7_openwrt-25.12_x86_64.apk` | rc | no |
 | `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc | no |
 | `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc | no |
 | `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release | no |
