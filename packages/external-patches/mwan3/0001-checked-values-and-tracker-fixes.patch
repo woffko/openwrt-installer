@@ -1,0 +1,1260 @@
+Subject: mwan3: checked configuration values and tracker fixes
+
+Changes of the project maintainer on top of dl12345/mwan3 at commit
+60d073ab9d3957da76259fbd8003a44f351cdc27 (3.7_beta2-r1), released as
+3.7_beta2-r6 under the license of mwan3 (GPL-2.0):
+
+- values of the configuration that go into nft and dnsmasq are checked
+  against their grammar; a bad rule, set, or member is skipped with a
+  warning instead of nft refusing the whole batch;
+- a set is reloaded in one nft transaction;
+- trackers are compared with the configuration interface by interface,
+  and the source address of the probes is looked up again when it changes;
+- the socket wrapper binds only sockets of the source family, leaves the
+  caller's descriptor alone when the bind fails, and is built with the
+  target's compiler flags.
+
+diff --git a/Makefile b/Makefile
+index 6d95a6e..8c37bb0 100644
+--- a/Makefile
++++ b/Makefile
+@@ -9,12 +9,12 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=mwan3
+ PKG_VERSION:=3.7_beta2
+-PKG_RELEASE:=1
++PKG_RELEASE:=6
+ 
+ PKG_MAINTAINER:=Florian Eckert <fe@dev.tdt.de>
+ PKG_LICENSE:=GPL-2.0
+ PKG_CONFIG_DEPENDS:=CONFIG_IPV6
+-PKG_BUILD_DEPENDS:=libnetfilter_conntrack libmnl
++PKG_BUILD_DEPENDS:=libnetfilter-conntrack libmnl
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
+@@ -168,7 +168,7 @@ exit 0
+ endef
+ 
+ define Build/Compile
+-	$(TARGET_CC) $(CFLAGS) $(LDFLAGS) $(FPIC) \
++	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) $(TARGET_LDFLAGS) $(FPIC) \
+ 		-shared \
+ 		-o $(PKG_BUILD_DIR)/libwrap_mwan3_sockopt.so.1.0 \
+ 		$(if $(CONFIG_IPV6),-DCONFIG_IPV6) \
+diff --git a/files/etc/init.d/mwan3 b/files/etc/init.d/mwan3
+index a930bb9..17bbafa 100755
+--- a/files/etc/init.d/mwan3
++++ b/files/etc/init.d/mwan3
+@@ -280,25 +280,43 @@ reload_service() {
+ 	# current config requires, fall through to a full restart. The restart
+ 	# starts the correct tracker set; start_service calls mwan3_dnsmasq_hup
+ 	# so nftset-populated sets are repopulated on name resolution.
+-	local _expected_trackers=0 _running_trackers=0
+-	_count_tracker_needed() {
+-		local enabled track_ip track_gateway
++	# Compared interface by interface, not by their number: one interface
++	# switched off and another on in the same commit left the counts equal,
++	# the tracker of the first running and the second without one. A
++	# tracker whose section is gone counts as well.
++	local _tracker_mismatch="" _inst _keys
++	_check_tracker() {
++		local enabled track_gateway need=0 run=0
+ 		config_get_bool enabled "$1" enabled 0
+-		[ "$enabled" -eq 1 ] || return
+-		if [ -n "$(config_get "$1" track_ip)" ]; then
+-			_expected_trackers=$((_expected_trackers + 1))
+-			return
++		if [ "$enabled" -eq 1 ]; then
++			if [ -n "$(config_get "$1" track_ip)" ]; then
++				need=1
++			else
++				config_get_bool track_gateway "$1" track_gateway 0
++				[ "$track_gateway" -eq 1 ] && need=1
++			fi
+ 		fi
+-		config_get_bool track_gateway "$1" track_gateway 0
+-		[ "$track_gateway" -eq 1 ] && _expected_trackers=$((_expected_trackers + 1))
+-	}
+-	config_foreach _count_tracker_needed interface
+-	_count_running_tracker() {
+-		procd_running mwan3 "track_$1" && _running_trackers=$((_running_trackers + 1))
++		procd_running mwan3 "track_$1" && run=1
++		[ "$need" -eq "$run" ] || _tracker_mismatch="${_tracker_mismatch:+$_tracker_mismatch, }$1 (needed $need, running $run)"
+ 	}
+-	config_foreach _count_running_tracker interface
+-	if [ "$_running_trackers" -ne "$_expected_trackers" ]; then
+-		LOG notice "reload: tracker mismatch (need $_expected_trackers, have $_running_trackers) -- restarting"
++	config_foreach _check_tracker interface
++	json_init
++	json_load "$(ubus call service list '{"name":"mwan3"}' 2>/dev/null)" 2>/dev/null
++	if json_select mwan3 2>/dev/null && json_select instances 2>/dev/null; then
++		json_get_keys _keys
++		for _inst in $_keys; do
++			case "$_inst" in
++				track_*[!A-Za-z0-9_]*) continue ;;
++				track_*) ;;
++				*) continue ;;
++			esac
++			[ "$(config_get "${_inst#track_}" TYPE)" = "interface" ] ||
++				_tracker_mismatch="${_tracker_mismatch:+$_tracker_mismatch, }${_inst#track_} (no such interface, running)"
++		done
++	fi
++	json_cleanup
++	if [ -n "$_tracker_mismatch" ]; then
++		LOG notice "reload: trackers do not match the config: $_tracker_mismatch -- restarting"
+ 		stop
+ 		start
+ 	fi
+diff --git a/files/lib/mwan3/common.sh b/files/lib/mwan3/common.sh
+index 98f764d..b36b3eb 100644
+--- a/files/lib/mwan3/common.sh
++++ b/files/lib/mwan3/common.sh
+@@ -457,9 +457,23 @@ mwan3_get_mwan3track_status()
+ 	esac
+ }
+ 
++# Usage: mwan3_valid_uint <value> <max> [min]
++# A decimal number without a leading zero, from min (0) to max. ash reads a
++# number with a leading zero as octal in $(( )) and stops the whole script
++# at "08"; nft reads "0100" as 64.
++mwan3_valid_uint()
++{
++	case "$1" in
++		""|*[!0-9]*) return 1 ;;
++		0) ;;
++		0*) return 1 ;;
++	esac
++	[ ${#1} -le 10 ] && [ "$1" -le "$2" ] && [ "$1" -ge "${3:-0}" ]
++}
++
+ mwan3_init()
+ {
+-	local bitcnt mmdefault source_routing
++	local bitcnt mmdefault source_routing fresh=0
+ 
+ 	config_load mwan3
+ 	config_get_bool MWAN3_VERBOSE_LOGGING globals verbose_logging 0
+@@ -471,7 +485,22 @@ mwan3_init()
+ 		readfile MMX_MASK "${MWAN3_STATUS_DIR}/mmx_mask"
+ 		MWAN3_INTERFACE_MAX=$(uci_get_state mwan3 globals iface_max)
+ 	else
++		fresh=1
+ 		config_get MMX_MASK globals mmx_mask '0x3F00'
++		# A hexadecimal mask of 3 to 8 bits: each of its marks gets setter
++		# chains, and a much wider one (0xFFFFFFFF) loops for hours
++		case "$MMX_MASK" in
++			0[xX]*) bitcnt="${MMX_MASK#0[xX]}" ;;
++			*) bitcnt="" ;;
++		esac
++		case "$bitcnt" in
++			""|*[!0-9A-Fa-f]*|?????????*) bitcnt=0 ;;
++			*) bitcnt=$(mwan3_count_one_bits MMX_MASK) ;;
++		esac
++		if [ "$bitcnt" -lt 3 ] || [ "$bitcnt" -gt 8 ]; then
++			LOG warn "globals mmx_mask '$MMX_MASK' is not a hexadecimal mask of 3 to 8 bits; using 0x3F00"
++			MMX_MASK=0x3F00
++		fi
+ 		echo "$MMX_MASK"| tr 'A-F' 'a-f' > "${MWAN3_STATUS_DIR}/mmx_mask"
+ 		LOG debug "Using firewall mask ${MMX_MASK}"
+ 
+@@ -515,9 +544,12 @@ mwan3_init()
+ 	# (including from stop_service). This ensures the values seen by stop_service
+ 	# identify the rules the running instance actually created, even if
+ 	# /etc/config/mwan3 has been edited since start. The mmx_mask state file
+-	# doubles as the "instance started" indicator.
++	# doubles as the "instance started" indicator: it was there before this
++	# call, or this call has just written it (fresh). Asking for the file
++	# again here was always true, and the three options below were never
++	# read from the config.
+ 
+-	if [ -e "${MWAN3_STATUS_DIR}/mmx_mask" ]; then
++	if [ "$fresh" -eq 0 ]; then
+ 		MWAN3_IIF_RULE_BASE=$(uci_get_state mwan3 globals iif_rule_base 1000)
+ 		MWAN3_FWMARK_RULE_BASE=$(uci_get_state mwan3 globals fwmark_rule_base 2000)
+ 		MWAN3_UNREACHABLE_RULE_BASE=$(uci_get_state mwan3 globals unreachable_rule_base 3000)
+@@ -526,6 +558,15 @@ mwan3_init()
+ 		config_get MWAN3_FWMARK_RULE_BASE globals fwmark_rule_base 2000
+ 		config_get MWAN3_UNREACHABLE_RULE_BASE globals unreachable_rule_base 3000
+ 
++		# Priorities of ip rules; the values go into $(( ))
++		if ! mwan3_valid_uint "$MWAN3_IIF_RULE_BASE" 30000 1 ||
++		   ! mwan3_valid_uint "$MWAN3_FWMARK_RULE_BASE" 30000 1 ||
++		   ! mwan3_valid_uint "$MWAN3_UNREACHABLE_RULE_BASE" 30000 1; then
++			LOG warn "A rule base of globals is not a number from 1 to 30000; using defaults"
++			MWAN3_IIF_RULE_BASE=1000
++			MWAN3_FWMARK_RULE_BASE=2000
++			MWAN3_UNREACHABLE_RULE_BASE=3000
++		fi
+ 		if [ "$((MWAN3_IIF_RULE_BASE + MWAN3_INTERFACE_MAX))" -ge "$MWAN3_FWMARK_RULE_BASE" ] || \
+ 		   [ "$((MWAN3_FWMARK_RULE_BASE + MWAN3_INTERFACE_MAX + 1))" -ge "$MWAN3_UNREACHABLE_RULE_BASE" ]; then
+ 			LOG warn "Rule base ordering constraint violated (iif=$MWAN3_IIF_RULE_BASE, fwmark=$MWAN3_FWMARK_RULE_BASE, unreachable=$MWAN3_UNREACHABLE_RULE_BASE, max_interfaces=$MWAN3_INTERFACE_MAX); reverting all to defaults 1000/2000/3000"
+diff --git a/files/lib/mwan3/mwan3.sh b/files/lib/mwan3/mwan3.sh
+index c117be9..5b613bb 100644
+--- a/files/lib/mwan3/mwan3.sh
++++ b/files/lib/mwan3/mwan3.sh
+@@ -7,6 +7,111 @@
+ CONNTRACK_FILE="/proc/net/nf_conntrack"
+ MWAN3IPCHECK="mwan3ipcheck"
+ 
++# The values of the config that go into nft and dnsmasq's config are
++# checked against the characters their grammar needs, so that a value
++# cannot close a statement early and add others (the batch is committed
++# with nft -f, the dnsmasq fragment is a config file)
++
++# Usage: mwan3_valid_set_name <name>
++# An nft set name: a letter or _ first, then letters, digits, _ . -
++mwan3_valid_set_name()
++{
++	case "$1" in
++		""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) return 1 ;;
++	esac
++	[ ${#1} -le 63 ]
++}
++
++# Usage: mwan3_valid_addr_list <value>
++# Addresses, prefixes and ranges, comma-separated (empty is valid)
++mwan3_valid_addr_list()
++{
++	case "$1" in
++		*[!0-9A-Fa-f:./,-]*) return 1 ;;
++	esac
++	return 0
++}
++
++# Usage: mwan3_valid_mark <value>
++# A firewall mark or mask: a decimal number or 0x and hex digits (empty is
++# valid)
++mwan3_valid_mark()
++{
++	case "$1" in
++		"") return 0 ;;
++		0[xX]*)
++			# One to eight hex digits
++			case "${1#0[xX]}" in
++				""|*[!0-9A-Fa-f]*|?????????*) return 1 ;;
++			esac
++			return 0
++			;;
++	esac
++	mwan3_valid_uint "$1" 4294967295
++}
++
++# Usage: mwan3_valid_proto <value>
++# What nft takes after "meta l4proto": a number, or one of the names its
++# own table has. /etc/protocols does not decide: nft refuses vrrp and l2tp,
++# which are in that file, and takes icmpv6 and udplite, which are not.
++mwan3_valid_proto()
++{
++	case "$1" in
++		all|tcp|udp|icmp|ipv6-icmp|icmpv6|esp|ah|gre|sctp|udplite|dccp) return 0 ;;
++		ipip|ipencap|igmp|ospf|pim|ipv6|encap|rsvp|egp|comp) return 0 ;;
++	esac
++	mwan3_valid_uint "$1" 255
++}
++
++# Usage: mwan3_valid_domain <domain>
++mwan3_valid_domain()
++{
++	case "$1" in
++		""|*[!A-Za-z0-9._-]*) return 1 ;;
++	esac
++	return 0
++}
++
++# Usage: mwan3_valid_loadfile <path>
++# A regular file right in /etc/luci-uploads, where LuCI's upload puts it:
++# no subdirectory, and no link on the way to it
++mwan3_valid_loadfile()
++{
++	case "$1" in
++		/etc/luci-uploads/*/*|/etc/luci-uploads/|/etc/luci-uploads/.|/etc/luci-uploads/..) return 1 ;;
++		/etc/luci-uploads/*) ;;
++		*) return 1 ;;
++	esac
++	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1" 2>/dev/null)" = "$1" ]
++}
++
++# Usage: mwan3_valid_ports <value>
++# Ports and port ranges ("80", "1000-2000" or "1000:2000"), comma-separated
++# (empty is valid). Checked as a grammar, not as a class of characters: nft
++# refuses the whole batch for one bad token, and with it every rule of mwan3.
++mwan3_valid_ports()
++{
++	local tok lo hi oldifs="$IFS"
++
++	[ -n "$1" ] || return 0
++	case "$1" in
++		*[!0-9,:-]*|,*|*,|*,,*) return 1 ;;
++	esac
++	IFS=,
++	for tok in $1; do
++		IFS="$oldifs"
++		case "$tok" in
++			*[:-]*[:-]*) return 1 ;;
++			*[:-]*) lo="${tok%%[:-]*}"; hi="${tok##*[:-]}" ;;
++			*) lo="$tok"; hi="$tok" ;;
++		esac
++		mwan3_valid_uint "$lo" 65535 && mwan3_valid_uint "$hi" 65535 &&
++			[ "$lo" -le "$hi" ] || return 1
++	done
++	IFS="$oldifs"
++	return 0
++}
++
+ DEFAULT_LOWEST_METRIC=256
+ 
+ 
+@@ -151,14 +256,22 @@ mwan3_set_connected_sets()
+ 
+ mwan3_set_dynamic_network()
+ {
+-	local network="$1"
++	local network="$1" fam
++
++	# One address or prefix, as mwan3ipcheck reads it
++	fam="invalid"
+ 	case "$network" in
+-		*:*) [ $NO_IPV6 -eq 0 ] && {
++		""|*[!0-9A-Fa-f:./]*) ;;
++		*) fam="$($MWAN3IPCHECK "$network" 2>/dev/null)" ;;
++	esac
++	case "$fam" in
++		ipv6) [ $NO_IPV6 -eq 0 ] && {
+ 			LOG notice "Adding bypass_network $network to mwan3_dynamic_v6 set"
+ 			mwan3_nft_push "add element inet mwan3 mwan3_dynamic_v6 { $network }"
+ 		} ;;
+-		*.*) LOG notice "Adding bypass_network $network to mwan3_dynamic_v4 set"
++		ipv4) LOG notice "Adding bypass_network $network to mwan3_dynamic_v4 set"
+ 			mwan3_nft_push "add element inet mwan3 mwan3_dynamic_v4 { $network }" ;;
++		*) LOG warn "bypass_network '$network' is not an address or prefix; ignored" ;;
+ 	esac
+ }
+ 
+@@ -258,6 +371,15 @@ _mwan3_render_one_ipset()
+ 	config_get_bool counters "$section" counters 0
+ 
+ 	[ -n "$name" ] || { LOG warn "config ipset section '$section' missing 'name'"; return 0; }
++	mwan3_valid_set_name "$name" || { LOG warn "config ipset section '$section': name is not an nft set name (letters, digits, _ . -); skipped"; return 0; }
++	if [ -n "$loadfile" ] && ! mwan3_valid_loadfile "$loadfile"; then
++		LOG warn "config ipset '$name': loadfile must be a regular file right in /etc/luci-uploads; ignored"
++		loadfile=""
++	fi
++	if ! mwan3_valid_uint "$maxelem" 999999999 || ! mwan3_valid_uint "$timeout" 999999999; then
++		LOG warn "config ipset '$name': maxelem and timeout must be numbers (no leading zero); skipped"
++		return 0
++	fi
+ 
+ 	case "$family" in
+ 		ipv4) addr_type="ipv4_addr" ;;
+@@ -293,37 +415,27 @@ _mwan3_render_one_ipset()
+ 	fi
+ 
+ 	# Collect all elements (inline list + loadfile) before entering batch.
+-	# Every element is validated against the nft set element grammar (IPv4 and
+-	# IPv6 addresses, CIDR prefixes and hyphen ranges) so a crafted value
+-	# cannot close the element braces early and inject nft statements into the
+-	# batch that is later committed with nft -f. Anything carrying a character
+-	# outside that class is dropped.
++	# mwan3ipcheck keeps those that are an address, a prefix or a range of
++	# the set's family. Anything else, a typo as much as a crafted value,
++	# would make nft refuse the whole batch that is later committed with
++	# nft -f, and with it every rule of mwan3; it is dropped with a warning.
+ 
+-	local elements="" line
++	local elements="" raw="" filtered fam_ch
+ 	_add_entry() {
+-		case "$1" in
+-			""|*[!0-9A-Fa-f:./-]*)
+-				LOG warn "config ipset '$name': dropping invalid entry"
+-				return 0
+-				;;
+-		esac
+-		elements="${elements:+$elements, }$1"
++		raw="${raw}${1}
++"
+ 	}
+ 	config_list_foreach "$section" entry _add_entry
+-	if [ -n "$loadfile" ] && [ -f "$loadfile" ]; then
+-		while IFS= read -r line; do
+-			line="${line%%#*}"
+-			line=$(echo "$line" | xargs 2>/dev/null)
+-			[ -n "$line" ] || continue
+-			case "$line" in
+-				*[!0-9A-Fa-f:./-]*)
+-					LOG warn "config ipset '$name': dropping invalid loadfile element"
+-					continue
+-					;;
+-			esac
+-			elements="${elements:+$elements, }$line"
+-		done < "$loadfile"
+-	fi
++	[ "$family" = "ipv4" ] && fam_ch=4 || fam_ch=6
++	# A set with a timeout has no auto-merge, and nft refuses elements
++	# that overlap there: merged before they reach it
++	[ "$timeout" -gt 0 ] && fam_ch="$fam_ch --merge"
++	filtered=$({
++		printf '%s' "$raw"
++		[ -n "$loadfile" ] && sed 's/#.*//' "$loadfile"
++	} | $MWAN3IPCHECK --elements $fam_ch 2>/dev/null)
++	[ $? -eq 2 ] && LOG warn "config ipset '$name': entries that are no $family address, prefix or range were dropped"
++	elements=$(printf '%s\n' "$filtered" | tr '\n' ',' | sed 's/,*$//; s/,/, /g')
+ 
+ 	# nft CLI cannot parse { ... } as a single quoted argument; use batch mode.
+ 
+@@ -387,6 +499,7 @@ mwan3_write_dnsmasq_fragments()
+ 		config_get name   "$section" name
+ 		config_get family "$section" family ipv4
+ 		[ -n "$name" ] || return
++		mwan3_valid_set_name "$name" || return
+ 
+ 		elements=""
+ 		_check_domain() { elements="yes"; }
+@@ -397,6 +510,10 @@ mwan3_write_dnsmasq_fragments()
+ 
+ 		_record_mapping()
+ 		{
++			if ! mwan3_valid_domain "$1"; then
++				LOG warn "config ipset '$name': domain '$1' is not a domain name; ignored"
++				return 0
++			fi
+ 			printf '%s %s\n' "$1" "$fam_ch#inet#mwan3#$name" >> "$mapfile"
+ 		}
+ 		config_list_foreach "$section" domain _record_mapping
+@@ -757,7 +874,11 @@ mwan3_create_iface_nft()
+ 				mwan3_get_src_ip src_ip "$1"
+ 				;;
+ 			*)
+-				src_ip="$snat6"
++				case "$snat6" in
++					*[!0-9A-Fa-f:]*) ;;
++					*) [ "$($MWAN3IPCHECK "$snat6" 2>/dev/null)" = "ipv6" ] && src_ip="$snat6" ;;
++				esac
++				[ -n "$src_ip" ] || LOG warn "interface $1: snat6 is not an IPv6 address; no rule"
+ 				;;
+ 		esac
+ 		if [ -n "$src_ip" ] && [ "$src_ip" != "::" ]; then
+@@ -1091,6 +1212,13 @@ mwan3_set_policy()
+ 	config_get weight "$1" weight 1
+ 
+ 	[ -n "$iface" ] || return 0
++	# A weight of 0 gave the range "N-(N-1)" in the policy's map, and a
++	# number with a leading zero stops the script in $(( )): nft refused
++	# the whole batch, or nothing was applied at all
++	if ! mwan3_valid_uint "$metric" 9999 || ! mwan3_valid_uint "$weight" 1000 1; then
++		LOG warn "Member $1: metric must be a number and weight a number from 1 to 1000 (no leading zero). Not appending to policy"
++		return 0
++	fi
+ 	[ "$metric" -gt $DEFAULT_LOWEST_METRIC ] && LOG warn "Member interface $iface has >$DEFAULT_LOWEST_METRIC metric. Not appending to policy" && return 0
+ 
+ 	mwan3_get_iface_id id "$iface"
+@@ -1362,7 +1490,7 @@ mwan3_set_user_nft_rule()
+ 	local ipset_name ipset_src family proto policy src_ip src_port src_iface src_dev
+ 	local sticky dest_ip dest_port use_policy timeout policy
+ 	local global_logging rule_logging loglevel rule_policy rule ipv
+-	local enabled fwmark fwmask _check_set _set_info _fam_anchored
++	local enabled fwmark fwmask _check_set _set_info _fam_anchored _ptype
+ 	local src_mac nft_src_mac src_mac_count
+ 
+ 	config_get_bool enabled "$1" enabled 1
+@@ -1390,6 +1518,58 @@ mwan3_set_user_nft_rule()
+ 	config_get fwmask "$1" fwmask
+ 	config_get src_mac "$1" src_mac
+ 
++	# The values that go into the nft rule as they are
++	if ! mwan3_valid_proto "$proto"; then
++		LOG warn "Rule $1: proto is not a protocol nft knows by name (tcp, udp, icmp, esp, ...) or a number from 0 to 255; rule skipped"
++		return
++	fi
++	if ! mwan3_valid_addr_list "$src_ip" || ! mwan3_valid_addr_list "$dest_ip"; then
++		LOG warn "Rule $1: src_ip or dest_ip is not a list of addresses or prefixes; rule skipped"
++		return
++	fi
++	if ! mwan3_valid_ports "$src_port" || ! mwan3_valid_ports "$dest_port"; then
++		LOG warn "Rule $1: src_port or dest_port is not a list of ports or ranges; rule skipped"
++		return
++	fi
++	# The name of a policy section, which becomes part of a chain name. A
++	# name that no policy section has made an empty chain before, and the
++	# rule did nothing without a word in the log.
++	case "$use_policy" in
++		""|default|unreachable|blackhole) ;;
++		*[!A-Za-z0-9_]*|????????????????*)
++			LOG warn "Rule $1: use_policy is not the name of a policy; rule skipped"
++			return
++			;;
++		*)
++			config_get _ptype "$use_policy" TYPE
++			if [ "$_ptype" != "policy" ]; then
++				LOG warn "Rule $1: use_policy '$use_policy' names no policy section; rule skipped"
++				return
++			fi
++			;;
++	esac
++	case "$loglevel" in
++		emerg|alert|crit|err|warn|notice|info|debug) ;;
++		*)
++			[ "$global_logging" = "1" ] && [ "$rule_logging" = "1" ] &&
++				LOG warn "globals loglevel is not a log level (emerg ... debug); using notice"
++			loglevel="notice"
++			;;
++	esac
++	if { [ -n "$ipset_name" ] && ! mwan3_valid_set_name "$ipset_name"; } ||
++	   { [ -n "$ipset_src" ] && ! mwan3_valid_set_name "$ipset_src"; }; then
++		LOG warn "Rule $1: ipset or ipset_src is not an nft set name; rule skipped"
++		return
++	fi
++	if ! mwan3_valid_uint "$timeout" 999999999; then
++		LOG warn "Rule $1: timeout is not a number of seconds (no leading zero); rule skipped"
++		return
++	fi
++	if ! mwan3_valid_mark "$fwmark" || ! mwan3_valid_mark "$fwmask"; then
++		LOG warn "Rule $1: fwmark or fwmask is not a number; rule skipped"
++		return
++	fi
++
+ 	# fwmark and fwmask must be specified together. Skip the rule if only one
+ 	# is set. Warn (not error) if the user-supplied mask overlaps mwan3's
+ 	# internal MMX_MASK: the match would then fire on packets already carrying
+diff --git a/files/usr/sbin/mwan3track b/files/usr/sbin/mwan3track
+index 03718fa..21d0465 100755
+--- a/files/usr/sbin/mwan3track
++++ b/files/usr/sbin/mwan3track
+@@ -31,6 +31,10 @@ clean_up() {
+ if_down() {
+ 	LOG info "Detect ifdown event on interface ${INTERFACE} (${DEVICE})"
+ 	IFDOWN_EVENT=1
++	# An ifup that the loop has not taken up yet is over: without this an
++	# ifup followed at once by an ifdown ended in firstconnect on an
++	# interface that is down
++	IFUP_EVENT=0
+ 	stop_subprocs
+ }
+ 
+@@ -299,7 +303,7 @@ main() {
+ 	trap config_reload HUP
+ 
+ 	load_tracking_config
+-	local sleep_time result ping_status loss latency route_state route_state_prev probe_ips
++	local sleep_time result ping_status loss latency route_state route_state_prev probe_ips new_src_ip
+ 	mwan3_list_track_ips()
+ 	{
+ 		track_ips="$track_ips $1"
+@@ -530,6 +534,21 @@ main() {
+ 		fi
+ 
+ 		if [ $host_up_count -lt $reliability ]; then
++			# The address the probes are sent from is looked up at an ifup
++			# only. netifd reports a changed address (a lease with another
++			# address, a prefix that was renumbered) as "ifupdate", which
++			# does not get here: every probe then failed at the bind to
++			# the old address, and the interface stayed offline until an
++			# ifdown and ifup. Looked up again after a round that failed.
++			if [ -n "$probe_ips" ]; then
++				network_flush_cache
++				mwan3_get_src_ip new_src_ip $INTERFACE
++				if [ -n "$new_src_ip" ] && [ "$new_src_ip" != "$SRC_IP" ]; then
++					LOG notice "Interface $INTERFACE ($DEVICE): the source address of the probes changed from $SRC_IP to $new_src_ip"
++					SRC_IP="$new_src_ip"
++				fi
++			fi
++
+ 			let score--
+ 
+ 			if [ $score -lt $up ]; then
+diff --git a/files/usr/share/rpcd/ucode/mwan3 b/files/usr/share/rpcd/ucode/mwan3
+index b55cbf5..70d9936 100644
+--- a/files/usr/share/rpcd/ucode/mwan3
++++ b/files/usr/share/rpcd/ucode/mwan3
+@@ -1,11 +1,15 @@
+ 'use strict';
+ 
+-import { popen, readfile, glob } from 'fs';
++import { popen, readfile, glob, lstat, realpath } from 'fs';
+ import { cursor } from 'uci';
+ import * as rtnl from 'rtnl';
+ 
+ const ubus = require('ubus').connect();
+ 
++// The name of an nft set, as mwan3.sh (mwan3_valid_set_name) and LuCI's IP
++// set form take it: a letter or _ first, then letters, digits, _ . -
++const SET_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,62}$/;
++
+ function get_str_raw(iface, property) {
+ 	return readfile(sprintf('/var/run/mwan3track/%s/%s', iface, property));
+ }
+@@ -81,12 +85,8 @@ function parse_elem_val(v) {
+ // element command line built with popen, so anything carrying a character
+ // outside this class is dropped before it can break out of the element list.
+ 
+-function valid_nft_element(v) {
+-	return match(v, /^[0-9A-Fa-f:.\/-]+$/) != null;
+-}
+-
+ function count_nftset_elements(setname) {
+-	if (!match(setname, /^[a-zA-Z0-9_-]+$/))
++	if (!match(setname, SET_NAME))
+ 		return 0;
+ 	const nft = popen(sprintf('nft -j list set inet mwan3 %s 2>/dev/null', setname), 'r');
+ 	if (!nft)
+@@ -111,7 +111,7 @@ function count_nftset_elements(setname) {
+ }
+ 
+ function get_nftset_members(setname) {
+-	if (!match(setname, /^[a-zA-Z0-9_-]+$/))
++	if (!match(setname, SET_NAME))
+ 		return [];
+ 	const nft = popen(sprintf('nft -j list set inet mwan3 %s 2>/dev/null', setname), 'r');
+ 	if (!nft)
+@@ -146,7 +146,7 @@ function get_nftset_members(setname) {
+ }
+ 
+ function get_nftset_elements(setname, max_count) {
+-	if (!match(setname, /^[a-zA-Z0-9_-]+$/))
++	if (!match(setname, SET_NAME))
+ 		return { elements: [], truncated: false };
+ 	const nft = popen(sprintf('nft -j list set inet mwan3 %s 2>/dev/null', setname), 'r');
+ 	if (!nft)
+@@ -711,7 +711,7 @@ const methods = {
+ 		args: { set: '' },
+ 		call: function(request) {
+ 			const setname = request.args.set;
+-			if (!setname || !match(setname, /^[a-zA-Z0-9_-]+$/))
++			if (!setname || !match(setname, SET_NAME))
+ 				return { error: 'invalid set name' };
+ 			const proc = popen(sprintf('nft flush set inet mwan3 %s 2>&1', setname), 'r');
+ 			if (!proc)
+@@ -727,15 +727,9 @@ const methods = {
+ 		args: { set: '' },
+ 		call: function(request) {
+ 			const setname = request.args.set;
+-			if (!setname || !match(setname, /^[a-zA-Z0-9_-]+$/))
++			if (!setname || !match(setname, SET_NAME))
+ 				return { error: 'invalid set name' };
+ 
+-			let proc = popen(sprintf('nft flush set inet mwan3 %s 2>&1', setname), 'r');
+-			if (!proc) return { error: 'failed to run nft' };
+-			let out = proc.read('all');
+-			let rc = proc.close();
+-			if (rc != 0) return { error: rtrim(out, '\n') || 'nft flush failed' };
+-
+ 			const uci = cursor();
+ 			let cfg = null;
+ 			uci.foreach('mwan3', 'ipset', function(s) {
+@@ -745,34 +739,55 @@ const methods = {
+ 					return false;
+ 				}
+ 			});
+-			if (!cfg) return {};
+-
+-			const elements = [];
+-			let entries = cfg.entry || [];
+-			if (type(entries) != 'array') entries = [entries];
+-			for (let e in entries) {
+-				const ev = ltrim(rtrim(e, ' \t\r\n'), ' \t\r\n');
+-				if (length(ev) > 0 && valid_nft_element(ev)) push(elements, ev);
+-			}
+-			if (cfg.loadfile) {
+-				const content = readfile(cfg.loadfile);
+-				if (content) {
+-					for (let line in split(content, '\n')) {
+-						const ci = index(line, '#');
+-						if (ci >= 0) line = substr(line, 0, ci);
+-						line = ltrim(rtrim(line, ' \t\r\n'), ' \t\r\n');
+-						if (length(line) > 0 && valid_nft_element(line)) push(elements, line);
++
++			// The entries of the config and of the loadfile, one per line.
++			// Which of them are elements is for mwan3ipcheck to say, as in
++			// mwan3.sh: a check of the characters alone let a typo through.
++			const lines = [];
++			if (cfg) {
++				let entries = cfg.entry || [];
++				if (type(entries) != 'array') entries = [entries];
++				for (let e in entries) {
++					const ev = ltrim(rtrim(`${e}`, ' \t\r\n'), ' \t\r\n');
++					if (length(ev) > 0 && index(ev, '\n') < 0) push(lines, ev);
++				}
++				// Only a regular file right in /etc/luci-uploads, where LuCI's
++				// upload puts it: not any file of the router read as root
++				if (cfg.loadfile && (!match(cfg.loadfile, /^\/etc\/luci-uploads\/[^\/]+$/) ||
++				    lstat(cfg.loadfile)?.type != 'file' ||
++				    realpath(cfg.loadfile) != cfg.loadfile))
++					return { error: 'loadfile must be a regular file right in /etc/luci-uploads' };
++				if (cfg.loadfile) {
++					const content = readfile(cfg.loadfile);
++					if (content) {
++						for (let line in split(content, '\n')) {
++							const ci = index(line, '#');
++							if (ci >= 0) line = substr(line, 0, ci);
++							line = ltrim(rtrim(line, ' \t\r\n'), ' \t\r\n');
++							if (length(line) > 0) push(lines, line);
++						}
+ 					}
+ 				}
+ 			}
+-			if (length(elements) == 0) return {};
+-
+-			proc = popen(sprintf('nft add element inet mwan3 %s { %s } 2>&1',
+-				setname, join(', ', elements)), 'r');
+-			if (!proc) return { error: 'failed to run nft add element' };
+-			out = proc.read('all');
+-			rc = proc.close();
+-			if (rc != 0) return { error: rtrim(out, '\n') || 'nft add element failed' };
++
++			// The flush and the elements as one nft transaction, read from a
++			// pipe: a refused element leaves the set as it was (before, the
++			// set was flushed first and then stayed empty), and a long list
++			// is not cut off by the length limit of a command line.
++			const family = (cfg?.family == 'ipv6') ? '6' : '4';
++			const merge = (int(cfg?.timeout ?? '0') > 0) ? ' --merge' : '';
++			const proc = popen(sprintf(
++				"els=$(/usr/bin/mwan3ipcheck --elements %s%s | tr '\\n' ',' | sed 's/,*$//'); " +
++				"{ echo 'flush set inet mwan3 %s'; " +
++				"[ -z \"$els\" ] || echo \"add element inet mwan3 %s { $els }\"; } | " +
++				"nft -f - >/dev/null 2>&1",
++				family, merge, setname, setname), 'w');
++			if (!proc) return { error: 'failed to run nft' };
++			for (let line in lines)
++				proc.write(line + '\n');
++			// nft repeats the token it refused: not passed on
++			if (proc.close() != 0)
++				return { error: 'nft refused the reload; the set is unchanged' };
+ 			return {};
+ 		}
+ 	},
+@@ -780,7 +795,7 @@ const methods = {
+ 		args: { set: '' },
+ 		call: function(request) {
+ 			const setname = request.args.set;
+-			if (!setname || !match(setname, /^[a-zA-Z0-9_-]+$/))
++			if (!setname || !match(setname, SET_NAME))
+ 				return { error: 'invalid set name' };
+ 
+ 			const uci = cursor();
+diff --git a/src/mwan3ipcheck.c b/src/mwan3ipcheck.c
+index 18f0d9a..5f8bff0 100644
+--- a/src/mwan3ipcheck.c
++++ b/src/mwan3ipcheck.c
+@@ -98,10 +98,200 @@ static int classify_list(const char *arg)
+ 	return common_family;
+ }
+ 
++/* An nft set element as the interval it covers: both ends as 16 bytes in
++ * network order (IPv4 in the first four), so that memcmp() orders them. */
++struct element {
++	unsigned char lo[16];
++	unsigned char hi[16];
++	char *text;	/* as given; NULL once it was widened by a merge */
++};
++
++/* One end of an element: an address, with a prefix length when allowed.
++ * Returns the family, 0 when it is none; *pfx is -1 without a prefix. */
++static int parse_end(const char *arg, int with_prefix, unsigned char addr[16], int *pfx)
++{
++	char buf[64];
++	char *slash, *end;
++	size_t len = strlen(arg);
++	int family;
++	long val;
++
++	*pfx = -1;
++	if (len == 0 || len >= sizeof(buf))
++		return 0;
++	memcpy(buf, arg, len + 1);
++	slash = strchr(buf, '/');
++	if (slash) {
++		if (!with_prefix)
++			return 0;
++		*slash++ = '\0';
++	}
++	memset(addr, 0, 16);
++	if (inet_pton(AF_INET, buf, addr) == 1)
++		family = AF_INET;
++	else if (inet_pton(AF_INET6, buf, addr) == 1)
++		family = AF_INET6;
++	else
++		return 0;
++	if (slash) {
++		if (!*slash || !isdigit((unsigned char)*slash) ||
++		    (slash[0] == '0' && slash[1] != '\0'))
++			return 0;
++		val = strtol(slash, &end, 10);
++		if (*end != '\0' || val > (family == AF_INET ? 32 : 128))
++			return 0;
++		*pfx = (int)val;
++	}
++	return family;
++}
++
++/* An address, a prefix, or a range "first-last" of two addresses of one
++ * family with first not above last (nft refuses a range that runs
++ * backwards, and with it the whole batch). Returns the family, 0 when the
++ * text is none of these. */
++static int parse_element(char *tok, struct element *el)
++{
++	char *dash = strchr(tok, '-');
++	int family, last, pfx, bits, i;
++
++	if (strchr(tok, ','))
++		return 0;
++	if (dash) {
++		*dash = '\0';
++		family = parse_end(tok, 0, el->lo, &pfx);
++		last = strchr(dash + 1, '-') ? 0 : parse_end(dash + 1, 0, el->hi, &pfx);
++		*dash = '-';
++		if (!family || family != last || memcmp(el->lo, el->hi, 16) > 0)
++			return 0;
++		return family;
++	}
++	family = parse_end(tok, 1, el->lo, &pfx);
++	if (!family)
++		return 0;
++	memcpy(el->hi, el->lo, 16);
++	if (pfx >= 0) {
++		bits = family == AF_INET ? 32 : 128;
++		for (i = pfx; i < bits; i++) {
++			el->lo[i / 8] &= (unsigned char)~(0x80 >> (i % 8));
++			el->hi[i / 8] |= (unsigned char)(0x80 >> (i % 8));
++		}
++	}
++	return family;
++}
++
++/* By the first address; of two that start together the wider one first,
++ * so that it is printed as it was given and the other falls inside it */
++static int element_cmp(const void *a, const void *b)
++{
++	const struct element *x = a, *y = b;
++	int c = memcmp(x->lo, y->lo, 16);
++
++	return c ? c : memcmp(y->hi, x->hi, 16);
++}
++
++static void print_element(const struct element *el, int family)
++{
++	char lo[INET6_ADDRSTRLEN], hi[INET6_ADDRSTRLEN];
++
++	if (el->text) {
++		puts(el->text);
++		return;
++	}
++	inet_ntop(family, el->lo, lo, sizeof(lo));
++	inet_ntop(family, el->hi, hi, sizeof(hi));
++	printf("%s-%s\n", lo, hi);
++}
++
++/* --elements 4|6 [--merge]: reads nft set elements from stdin, one per
++ * line, and prints those of the family that are valid, one per line.
++ * Returns 2 when a line was dropped, so that the caller can say so.
++ * With --merge, for a set without auto-merge (one with a timeout), where
++ * nft refuses elements that overlap: overlapping elements are printed as
++ * the one range that covers them, in the order of their addresses. */
++static int filter_elements(int family, int merge)
++{
++	struct element *els = NULL, el, cur;
++	size_t count = 0, room = 0, i;
++	char line[160];
++	int dropped = 0;
++
++	while (fgets(line, sizeof(line), stdin)) {
++		size_t len = strlen(line);
++		char *s = line, *e;
++
++		if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
++			int c;
++
++			while ((c = getchar()) != EOF && c != '\n')
++				;
++			dropped++;
++			continue;
++		}
++		while (*s && isspace((unsigned char)*s))
++			s++;
++		e = s + strlen(s);
++		while (e > s && isspace((unsigned char)e[-1]))
++			*--e = '\0';
++		if (!*s)
++			continue;
++		if (parse_element(s, &el) != family) {
++			dropped++;
++			continue;
++		}
++		if (!merge) {
++			puts(s);
++			continue;
++		}
++		if (count == room) {
++			struct element *more;
++
++			room = room ? room * 2 : 256;
++			more = realloc(els, room * sizeof(*els));
++			if (!more) {
++				free(els);
++				return EXIT_FAILURE;
++			}
++			els = more;
++		}
++		el.text = strdup(s);
++		if (!el.text) {
++			free(els);
++			return EXIT_FAILURE;
++		}
++		els[count++] = el;
++	}
++	if (!merge || !count)
++		return dropped ? 2 : EXIT_SUCCESS;
++
++	qsort(els, count, sizeof(*els), element_cmp);
++	cur = els[0];
++	for (i = 1; i < count; i++) {
++		if (memcmp(els[i].lo, cur.hi, 16) > 0) {
++			print_element(&cur, family);
++			cur = els[i];
++		} else if (memcmp(els[i].hi, cur.hi, 16) > 0) {
++			/* Reaches beyond: one range for both */
++			memcpy(cur.hi, els[i].hi, 16);
++			cur.text = NULL;
++		}
++		/* else: inside the one before, which already covers it */
++	}
++	print_element(&cur, family);
++	for (i = 0; i < count; i++)
++		free(els[i].text);
++	free(els);
++	return dropped ? 2 : EXIT_SUCCESS;
++}
++
+ int main(int argc, char *argv[])
+ {
+ 	int result;
+ 
++	if ((argc == 3 || (argc == 4 && strcmp(argv[3], "--merge") == 0)) &&
++	    strcmp(argv[1], "--elements") == 0)
++		return filter_elements(strcmp(argv[2], "6") == 0 ? AF_INET6 : AF_INET,
++		                       argc == 4);
++
+ 	if (argc != 2)
+ 		result = 0;
+ 	else
+diff --git a/src/sockopt_wrap.c b/src/sockopt_wrap.c
+index b3bbf46..cd24a94 100644
+--- a/src/sockopt_wrap.c
++++ b/src/sockopt_wrap.c
+@@ -18,6 +18,7 @@
+ 
+ #define _GNU_SOURCE
+ #include <dlfcn.h>
++#include <errno.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -35,6 +36,14 @@ static ssize_t (*next_send)(int sockfd, const void *buf, size_t len, int flags);
+ static ssize_t (*next_sendto)(int sockfd, const void *buf, size_t len, int flags,
+                               const struct sockaddr *dest_addr, socklen_t addrlen);
+ static ssize_t (*next_sendmsg)(int sockfd, const struct msghdr *msg, int flags);
++/* glibc declares the flags of sendmmsg() as int, musl as unsigned int */
++#ifdef __GLIBC__
++typedef int mmsg_flags_t;
++#else
++typedef unsigned int mmsg_flags_t;
++#endif
++static int (*next_sendmmsg)(int sockfd, struct mmsghdr *msgvec, unsigned int vlen,
++                            mmsg_flags_t flags);
+ static int (*next_connect)(int sockfd, const struct sockaddr *addr,
+                            socklen_t addrlen);
+ static int device=0;
+@@ -44,7 +53,6 @@ static struct sockaddr_in6 source6 = {0};
+ #endif
+ static struct sockaddr * source = 0;
+ static int sockaddr_size = 0;
+-static int is_bound [1024] = {0};
+ 
+ #define next_func(x)\
+ void set_next_##x(){\
+@@ -71,37 +79,82 @@ next_func(socket);
+ next_func(send);
+ next_func(sendto);
+ next_func(sendmsg);
++next_func(sendmmsg);
+ next_func(connect);
+ 
+-void dobind(int sockfd)
++/* The address family of a socket as the kernel knows it, 0 for a descriptor
++ * that is not a socket. Only sockets of the source address family are bound
++ * to it. Asked for each descriptor rather than recorded at socket(): the
++ * descriptor that sends may be a copy, and BusyBox ping moves its socket to
++ * descriptor 0 with dup2() before it sends. */
++static int sock_family(int sockfd)
+ {
+-	if (source && sockfd < 1024 && !is_bound[sockfd]) {
+-		set_next_bind();
+-		if (next_bind(sockfd, source, sockaddr_size)) {
+-			perror("mwan3 sockopt_wrap: failed to bind to source address");
+-			next_close(sockfd);
+-			/* Do not exit — let the caller's syscall fail with EBADF so
+-			 * the tracked process exits with a normal error code.  This
+-			 * can happen when SRC_IP becomes stale (e.g. after a DHCP
+-			 * address change) and must not terminate the ping abruptly
+-			 * with no log from mwan3track. */
+-			return;
+-		}
+-		is_bound[sockfd] = 1;
++	int domain = 0;
++	socklen_t len = sizeof domain;
++
++	if (getsockopt(sockfd, SOL_SOCKET, SO_DOMAIN, &domain, &len))
++		return 0;
++	return domain;
++}
++
++/* The socket has a local address already: from the program's bind() (which
++ * the wrapper below rewrites to the source), or from an earlier call here.
++ * Asked of the kernel, like the family: copies of a descriptor, descriptors
++ * past any table size and a descriptor number reused for another socket are
++ * all seen as they are. Only the address counts: a raw socket reports its
++ * protocol as the port. */
++static int sock_bound(int sockfd)
++{
++	struct sockaddr_storage me;
++	socklen_t len = sizeof me;
++
++	memset(&me, 0, sizeof me);
++	if (getsockname(sockfd, (struct sockaddr *)&me, &len))
++		return 0;
++	if (me.ss_family == AF_INET)
++		return ((struct sockaddr_in *)&me)->sin_addr.s_addr != htonl(INADDR_ANY);
++#ifdef CONFIG_IPV6
++	if (me.ss_family == AF_INET6)
++		return !IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)&me)->sin6_addr);
++#endif
++	return 0;
++}
++
++/* Binds a socket of the source's family to the source address before it
++ * sends or connects. A bind that fails (a stale SRCIP after an address
++ * change) returns -1 with its errno: the caller's call fails with that
++ * error, and its descriptor stays open and its own. The wrapper never
++ * closes a descriptor of the caller, whose number the next open() would
++ * reuse, and never exits: the tracked process ends with its own error. */
++static int dobind(int sockfd)
++{
++	if (!source || sockfd < 0 || sock_family(sockfd) != source->sa_family ||
++	    sock_bound(sockfd))
++		return 0;
++	set_next_bind();
++	if (next_bind(sockfd, source, sockaddr_size)) {
++		int err = errno;
++
++		perror("mwan3 sockopt_wrap: failed to bind to source address");
++		errno = err;
++		return -1;
+ 	}
++	return 0;
+ }
+ 
+ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
+ {
+ 	set_next_connect();
+-	dobind(sockfd);
++	if (dobind(sockfd) < 0)
++		return -1;
+ 	return next_connect(sockfd, addr, addrlen);
+ }
+ 
+ ssize_t send(int sockfd, const void *buf, size_t len, int flags)
+ {
+ 	set_next_send();
+-	dobind(sockfd);
++	if (dobind(sockfd) < 0)
++		return -1;
+ 	return next_send(sockfd, buf, len, flags);
+ }
+ 
+@@ -109,44 +162,62 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
+                const struct sockaddr *dest_addr, socklen_t addrlen)
+ {
+ 	set_next_sendto();
+-	dobind(sockfd);
++	if (dobind(sockfd) < 0)
++		return -1;
+ 	return next_sendto(sockfd, buf, len, flags, dest_addr, addrlen);
+ }
+ 
+ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags)
+ {
+ 	set_next_sendmsg();
+-	dobind(sockfd);
++	if (dobind(sockfd) < 0)
++		return -1;
+ 	return next_sendmsg(sockfd, msg, flags);
+ }
+ 
++/* Also a first send: without this the kernel would bind the socket to a
++ * port of its own choice, and the source could no longer be set. */
++int sendmmsg(int sockfd, struct mmsghdr *msgvec, unsigned int vlen, mmsg_flags_t flags)
++{
++	set_next_sendmmsg();
++	if (dobind(sockfd) < 0)
++		return -1;
++	return next_sendmmsg(sockfd, msgvec, vlen, flags);
++}
++
+ int bind (int sockfd, const struct sockaddr *addr, socklen_t addrlen)
+ {
++	/* The caller's address is const and may live in read-only memory:
++	 * rewrite a private copy instead of the caller's buffer. */
++	struct sockaddr_storage rewritten;
+ 	set_next_bind();
+-	if (device && addr->sa_family == AF_PACKET) {
+-		((struct sockaddr_ll*)addr)->sll_ifindex=device;
+-	}
+-	else if (source && addr->sa_family == AF_INET) {
+-		((struct sockaddr_in*)addr)->sin_addr = source4.sin_addr;
+-	}
++	/* Only an address long enough to carry the family and the fields that
++	 * are rewritten is touched; anything shorter is passed through for the
++	 * kernel to reject. */
++	if (addr && addrlen >= sizeof(sa_family_t) && addrlen <= sizeof(rewritten) &&
++	    (device || source)) {
++		memcpy(&rewritten, addr, addrlen);
++		if (device && addr->sa_family == AF_PACKET &&
++		    addrlen >= sizeof(struct sockaddr_ll)) {
++			((struct sockaddr_ll*)&rewritten)->sll_ifindex=device;
++			addr = (const struct sockaddr *)&rewritten;
++		}
++		else if (source && addr->sa_family == AF_INET &&
++		         addrlen >= sizeof(struct sockaddr_in)) {
++			((struct sockaddr_in*)&rewritten)->sin_addr = source4.sin_addr;
++			addr = (const struct sockaddr *)&rewritten;
++		}
+ #ifdef CONFIG_IPV6
+-	else if (source && addr->sa_family == AF_INET6) {
+-		((struct sockaddr_in6*)addr)->sin6_addr = source6.sin6_addr;
+-	}
++		else if (source && addr->sa_family == AF_INET6 &&
++		         addrlen >= sizeof(struct sockaddr_in6)) {
++			((struct sockaddr_in6*)&rewritten)->sin6_addr = source6.sin6_addr;
++			addr = (const struct sockaddr *)&rewritten;
++		}
+ #endif
+-	if (sockfd < 1024)
+-		is_bound[sockfd] = 1;
++	}
+ 	return next_bind(sockfd, addr, addrlen);
+ }
+ 
+-int close (int sockfd)
+-{
+-	set_next_close();
+-	if (sockfd < 1024)
+-		is_bound[sockfd]=0;
+-	return next_close(sockfd);
+-}
+-
+ int setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen)
+ {
+ 	set_next_setsockopt();
+@@ -155,6 +226,21 @@ int setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t
+ 	return next_setsockopt(sockfd, level, optname, optval, optlen);
+ }
+ 
++/* The next functions resolved once, when the library is loaded: before
++ * the program has threads of its own that could race for them. The
++ * wrappers still ask, for a caller that runs before this did. */
++__attribute__((constructor)) static void sockopt_wrap_init(void)
++{
++	set_next_bind();
++	set_next_setsockopt();
++	set_next_socket();
++	set_next_send();
++	set_next_sendto();
++	set_next_sendmsg();
++	set_next_sendmmsg();
++	set_next_connect();
++}
++
+ int socket(int domain, int type, int protocol)
+ {
+ 	int handle;
+@@ -173,15 +259,20 @@ int socket(int domain, int type, int protocol)
+ 	set_next_send();
+ 	set_next_setsockopt();
+ 	set_next_sendmsg();
++	set_next_sendmmsg();
+ 	set_next_sendto();
+ 	set_next_connect();
+ 	if(has_family) {
+ #ifdef CONFIG_IPV6
+-		if(domain == AF_INET && strncmp(family_str,"ipv6",4) == 0)
++		if(domain == AF_INET && strncmp(family_str,"ipv6",4) == 0) {
++			errno = EAFNOSUPPORT;
+ 			return -1;
++		}
+ #endif
+-		if(domain == AF_INET6 && strncmp(family_str,"ipv4",4) == 0)
++		if(domain == AF_INET6 && strncmp(family_str,"ipv4",4) == 0) {
++			errno = EAFNOSUPPORT;
+ 			return -1;
++		}
+ 	}
+ 
+ 	if (domain != AF_INET
+@@ -203,28 +294,46 @@ int socket(int domain, int type, int protocol)
+ 
+ 	if (has_srcip) {
+ 		int s;
+-		void * addr_buf;
++		/* Parse into a local buffer first: a source address of another
++		 * family than this socket must not replace the one already in
++		 * use (an IPv6 socket under an IPv4 SRCIP left "source" pointing
++		 * at a zeroed structure for every later IPv4 socket). */
++		struct sockaddr_in parsed4;
++#ifdef CONFIG_IPV6
++		struct sockaddr_in6 parsed6;
++#endif
+ 		if (domain == AF_INET) {
+-			addr_buf = &source4.sin_addr;
+-			sockaddr_size=sizeof source4;
+-			memset(&source4, 0, sockaddr_size);
+-			source4.sin_family = domain;
+-			source = (struct sockaddr*)&source4;
++			memset(&parsed4, 0, sizeof parsed4);
++			parsed4.sin_family = domain;
++			s = inet_pton(domain, srcip_str, &parsed4.sin_addr);
+ 		}
+ #ifdef CONFIG_IPV6
+ 		else {
+-			addr_buf = &source6.sin6_addr;
+-			sockaddr_size=sizeof source6;
+-			memset(&source6, 0, sockaddr_size);
+-			source6.sin6_family=domain;
+-			source = (struct sockaddr*)&source6;
++			memset(&parsed6, 0, sizeof parsed6);
++			parsed6.sin6_family = domain;
++			s = inet_pton(domain, srcip_str, &parsed6.sin6_addr);
+ 		}
+ #endif
+-		s = inet_pton(domain, srcip_str, addr_buf);
++		if (s == 1) {
++			if (domain == AF_INET) {
++				source4 = parsed4;
++				sockaddr_size = sizeof source4;
++				source = (struct sockaddr*)&source4;
++			}
++#ifdef CONFIG_IPV6
++			else {
++				source6 = parsed6;
++				sockaddr_size = sizeof source6;
++				source = (struct sockaddr*)&source6;
++			}
++#endif
++		}
+ 		if (s == 0) {
+ 			fprintf(stderr, "socket: ip address invalid format for family %s\n",
+ 			        domain == AF_INET ? "AF_INET" : domain == AF_INET6 ?
+ 			        "AF_INET6" : "unknown");
++			/* inet_pton() sets no errno for a text it cannot read */
++			errno = EAFNOSUPPORT;
+ 			return -1;
+ 		}
+ 		if (s < 0) {

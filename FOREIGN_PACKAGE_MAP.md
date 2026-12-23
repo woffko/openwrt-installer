@@ -6,7 +6,7 @@ converter uses to decide which OpenWrt packages an imported configuration
 needs. It covers every package in the pfSense CE 2.7.2 package repository and
 every plugin in the OPNsense 26.7 plugin repository, as listed in the lab on
 2026-11-18. All OpenWrt package names were checked against the OpenWrt
-25.12.6 x86_64 package indexes.
+25.12.7 x86_64 package indexes.
 
 Status values:
 
@@ -36,16 +36,17 @@ These packages are not in the official feeds. A package with a build or
 release pin (`scripts/build-external-packages.sh`) is in the offline bundle:
 the installer installs it, after its SHA-256 matched the bundle manifest,
 when a bundled feature needs it. The others are listed in the report as
-recommendations with their source.
+recommendations with their source. A release marked "with project patches" is
+built with the files of `packages/external-patches/`.
 
 | Package | Repository | Release | Asset | Maturity | Bundled |
 | --- | --- | --- | --- | --- | --- |
-| `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta at `60d073ab9d39` | `mwan3-3.7_beta2-r1.apk` | beta | yes |
-| `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta at `2f2d77c59bff` | `luci-app-mwan3-26.999.3.7_beta2-r1.apk` | beta | yes |
-| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.15.2 | `luci-app-kea-0.15.2-r1.apk` | alpha | yes |
-| `ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `ha-cluster-2.0.0-r32.apk` | beta | yes |
-| `owsync` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `owsync-1.3.0-r8.apk` | beta | yes |
-| `luci-app-ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `45c87f76fccd` | `luci-app-ha-cluster-2.0.0-r20.apk` | beta | yes |
+| `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta at `60d073ab9d39` with project patches | `mwan3-3.7_beta2-r6.apk` | beta | yes |
+| `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta at `2f2d77c59bff` with project patches | `luci-app-mwan3-26.999.3.7_beta2-r3.apk` | beta | yes |
+| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.15.3 | `luci-app-kea-0.15.3-r1.apk` | alpha | yes |
+| `ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `ha-cluster-2.0.0-r33.apk` | beta | yes |
+| `owsync` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `owsync-1.3.0-r8.apk` | beta | yes |
+| `luci-app-ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `luci-app-ha-cluster-2.0.0-r21.apk` | beta | yes |
 | `cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `cake-autorate-rs-1.0_rc27-r323_openwrt-25.12_x86_64.apk` | rc | no |
 | `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc | no |
 | `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release | no |

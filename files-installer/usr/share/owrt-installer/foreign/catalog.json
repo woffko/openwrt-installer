@@ -99,42 +99,44 @@
 			"repo": "dl12345/mwan3", "tag": "openwrt-25.12-beta",
 			"commit": "60d073ab9d3957da76259fbd8003a44f351cdc27",
 			"source_sha256": "30e2b2f2173de7d35ca6442c97e93271fa0c7a6c7d094d1845b8b63b3353f601",
-			"build": "sdk", "asset": "mwan3-3.7_beta2-r1.apk", "arch": "x86_64",
+			"patches": [ "0001-checked-values-and-tracker-fixes.patch" ],
+			"build": "sdk", "asset": "mwan3-3.7_beta2-r6.apk", "arch": "x86_64",
 			"license": "GPL-2.0", "status": "beta"
 		},
 		"luci-app-mwan3": {
 			"repo": "dl12345/luci-app-mwan3", "tag": "openwrt-25.12-beta",
 			"commit": "2f2d77c59bffcbc5356c125dd5842de178a68c18",
 			"source_sha256": "1bce60cff690dbcb8ee0b53344d5d525c099ca6da4454755d53f749a0e93be60",
-			"build": "sdk-luci", "asset": "luci-app-mwan3-26.999.3.7_beta2-r1.apk", "arch": "noarch",
+			"patches": [ "0001-show-values-as-text.patch" ],
+			"build": "sdk-luci", "asset": "luci-app-mwan3-26.999.3.7_beta2-r3.apk", "arch": "noarch",
 			"license": "GPL-2.0", "status": "beta"
 		},
 		"luci-app-kea": {
-			"repo": "woffko/luci-app-kea", "tag": "v0.15.2",
-			"asset": "luci-app-kea-0.15.2-r1.apk",
-			"sha256": "98059f0f6c7c8b2c0e8f934335ae62f00695650ab7f457d917e1bb4fa3ccd2e9",
+			"repo": "woffko/luci-app-kea", "tag": "v0.15.3",
+			"asset": "luci-app-kea-0.15.3-r1.apk",
+			"sha256": "dfe3233d1cd0c665b20c23e73691f612b53506e5d5c4f88b997ba0a8908a67e3",
 			"build": "release", "arch": "noarch", "license": "Apache-2.0", "status": "alpha"
 		},
 		"ha-cluster": {
 			"repo": "woffko/openwrt-ha-feed", "tag": "master",
-			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
-			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"commit": "86a1f5aae263fc4e47284379c2ad2e5a5804a41b",
+			"source_sha256": "36d08f970478a41ccddd69e8ccd9110bad3d486c3ee5811eaa392ef84df59949",
 			"build": "sdk", "subdir": "ha-cluster", "dep_providers": { "ip": "ip-full" },
-			"asset": "ha-cluster-2.0.0-r32.apk", "arch": "noarch", "license": "MIT", "status": "beta"
+			"asset": "ha-cluster-2.0.0-r33.apk", "arch": "noarch", "license": "MIT", "status": "beta"
 		},
 		"owsync": {
 			"repo": "woffko/openwrt-ha-feed", "tag": "master",
-			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
-			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"commit": "86a1f5aae263fc4e47284379c2ad2e5a5804a41b",
+			"source_sha256": "36d08f970478a41ccddd69e8ccd9110bad3d486c3ee5811eaa392ef84df59949",
 			"build": "sdk", "subdir": "owsync", "build_libs": [ "libjson-c", "openssl" ],
 			"asset": "owsync-1.3.0-r8.apk", "arch": "x86_64", "license": "MIT", "status": "beta"
 		},
 		"luci-app-ha-cluster": {
 			"repo": "woffko/openwrt-ha-feed", "tag": "master",
-			"commit": "45c87f76fccd7cf2d96cd8533002eb080f674a25",
-			"source_sha256": "8bf0981e5431e181dd0ef65aa58b4751ebef16669373acebdc43d39dde68e0cd",
+			"commit": "86a1f5aae263fc4e47284379c2ad2e5a5804a41b",
+			"source_sha256": "36d08f970478a41ccddd69e8ccd9110bad3d486c3ee5811eaa392ef84df59949",
 			"build": "sdk-luci", "subdir": "luci-app-ha-cluster",
-			"asset": "luci-app-ha-cluster-2.0.0-r20.apk", "arch": "noarch", "license": "Apache-2.0", "status": "beta"
+			"asset": "luci-app-ha-cluster-2.0.0-r21.apk", "arch": "noarch", "license": "Apache-2.0", "status": "beta"
 		},
 		"cake-autorate-rs": {
 			"repo": "woffko/cake-autorate-rs-owrt", "tag": "v1.0-rc27-r323-r131",

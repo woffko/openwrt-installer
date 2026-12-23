@@ -1,0 +1,202 @@
+Subject: luci-app-mwan3: show configuration values as text
+
+Changes of the project maintainer on top of dl12345/luci-app-mwan3 at
+commit 2f2d77c59bffcbc5356c125dd5842de178a68c18 (3.7_beta2-r1), released
+as 3.7_beta2-r3 under the license of the package (GPL-2.0): names and
+messages that come from the configuration are inserted as text, not as
+HTML, and luci.mk is included from the LuCI feed.
+
+diff --git a/Makefile b/Makefile
+index 7676a98..5e98969 100644
+--- a/Makefile
++++ b/Makefile
+@@ -11,10 +11,10 @@ PKG_LICENSE:=GPL-2.0
+ PKG_SRC_PREFIX:=$(shell date +%y).999
+ PKG_SRC_SUFFIX:=3.7_beta2
+ PKG_VERSION:=$(PKG_SRC_PREFIX).$(PKG_SRC_SUFFIX)
+-PKG_RELEASE:=1
++PKG_RELEASE:=3
+ 
+ PKG_MAINTAINER:=Florian Eckert <fe@dev.tdt.de>
+ 
+-include ../../luci.mk
++include $(TOPDIR)/feeds/luci/luci.mk
+ 
+ # call BuildPackage - OpenWrt buildroot signature
+diff --git a/htdocs/luci-static/resources/mwan3/widgets.js b/htdocs/luci-static/resources/mwan3/widgets.js
+index ab32647..598dea2 100644
+--- a/htdocs/luci-static/resources/mwan3/widgets.js
++++ b/htdocs/luci-static/resources/mwan3/widgets.js
+@@ -336,7 +336,7 @@ var PolicyTierEditor = baseclass.extend({
+ 
+ 		function updateErrors() {
+ 			dom.content(errorsContainer, self.getErrors().map(function(err) {
+-				return E('div', { 'class': 'mwan3-pb-error ' + components.textClass('danger') }, err);
++				return E('div', { 'class': 'mwan3-pb-error ' + components.textClass('danger') }, [ err ]);
+ 			}));
+ 			self.onChange();
+ 		}
+@@ -472,7 +472,7 @@ var PolicyTierEditor = baseclass.extend({
+ 
+ 			return E('div', { 'class': 'mwan3-pb-tier' }, [
+ 				E('div', { 'class': 'mwan3-pb-tier-head' }, [
+-					E('strong', {}, tierLabel),
++					E('strong', {}, [ tierLabel ]),
+ 					removeTierBtn
+ 				])
+ 			].concat(entryRows).concat([addEntryBtn]));
+diff --git a/htdocs/luci-static/resources/view/mwan3/network/configuration.js b/htdocs/luci-static/resources/view/mwan3/network/configuration.js
+index 927dc79..40a7b93 100644
+--- a/htdocs/luci-static/resources/view/mwan3/network/configuration.js
++++ b/htdocs/luci-static/resources/view/mwan3/network/configuration.js
+@@ -213,9 +213,9 @@ function renderIssues(issues) {
+ 			E('div', { 'class': 'mwan3-issue-head' }, [
+ 				E('span', { 'class': 'mwan3-issue-label ' + components.textClass(severity) },
+ 					severityLabel(iss.severity)),
+-				E('span', { 'class': 'mwan3-strong' }, iss.subject),
++				E('span', { 'class': 'mwan3-strong' }, [ iss.subject ]),
+ 			]),
+-			E('div', { 'class': 'mwan3-muted mwan3-issue-detail' }, iss.detail),
++			E('div', { 'class': 'mwan3-muted mwan3-issue-detail' }, [ iss.detail ]),
+ 		]);
+ 	}));
+ }
+diff --git a/htdocs/luci-static/resources/view/mwan3/network/interface.js b/htdocs/luci-static/resources/view/mwan3/network/interface.js
+index f419fb9..85a584d 100644
+--- a/htdocs/luci-static/resources/view/mwan3/network/interface.js
++++ b/htdocs/luci-static/resources/view/mwan3/network/interface.js
+@@ -361,7 +361,6 @@ return view.extend({
+ 
+ 		o = s.taboption('general', form.DummyValue, 'metric', _('Metric'),
+ 			_('This displays the metric assigned to this interface in /etc/config/network'));
+-		o.rawhtml = true;
+ 		o.cfgvalue = function(s) {
+ 			var metric = uci.get('network', s, 'metric')
+ 			if (metric)
+diff --git a/htdocs/luci-static/resources/view/mwan3/network/ipset.js b/htdocs/luci-static/resources/view/mwan3/network/ipset.js
+index d606913..f3b53f1 100644
+--- a/htdocs/luci-static/resources/view/mwan3/network/ipset.js
++++ b/htdocs/luci-static/resources/view/mwan3/network/ipset.js
+@@ -33,9 +33,9 @@ return view.extend({
+ 					.filter(r => r.ipset === name || r.ipset_src === name)
+ 					.map(r => r['.name']);
+ 				if (refs.length > 0) {
+-					ui.addNotification(null, E('p',
++					ui.addNotification(null, E('p', [
+ 						_('Cannot delete IP set "%s": referenced by rule(s): %s. Remove those rule references first.')
+-							.format(name, refs.join(', '))),
++							.format(name, refs.join(', ')) ]),
+ 						'warning');
+ 					return Promise.resolve();
+ 				}
+diff --git a/htdocs/luci-static/resources/view/mwan3/network/policy.js b/htdocs/luci-static/resources/view/mwan3/network/policy.js
+index e431501..5864094 100644
+--- a/htdocs/luci-static/resources/view/mwan3/network/policy.js
++++ b/htdocs/luci-static/resources/view/mwan3/network/policy.js
+@@ -116,7 +116,7 @@ return view.extend({
+ 				else
+ 					window.location.reload();
+ 			}).catch(function(err) {
+-				ui.addNotification(null, E('p', {}, _('Save failed: ') + err), 'danger');
++				ui.addNotification(null, E('p', {}, [ _('Save failed: ') + err ]), 'danger');
+ 			});
+ 		}
+ 
+@@ -144,7 +144,7 @@ return view.extend({
+ 						ui.hideModal();
+ 						window.location.reload();
+ 					}).catch(function(err) {
+-						ui.addNotification(null, E('p', {}, _('Delete failed: ') + err), 'danger');
++						ui.addNotification(null, E('p', {}, [ _('Delete failed: ') + err ]), 'danger');
+ 					});
+ 				})
+ 			}, _('Delete selected'));
+diff --git a/htdocs/luci-static/resources/view/mwan3/network/simulator.js b/htdocs/luci-static/resources/view/mwan3/network/simulator.js
+index 9c9f714..406288e 100644
+--- a/htdocs/luci-static/resources/view/mwan3/network/simulator.js
++++ b/htdocs/luci-static/resources/view/mwan3/network/simulator.js
+@@ -247,8 +247,8 @@ function renderConnectedBypass(dstIp, matchedCidr) {
+ 		E('div', { 'class': components.textClass('info') + ' mwan3-strong' },
+ 			_('mwan3 rules bypassed - directly connected network')),
+ 		E('div', { 'class': 'mwan3-sim-detail' },
+-			_('Destination') + ' ' + dstIp + ' ' + _('is in the connected set') +
+-			(matchedCidr ? ' (' + matchedCidr + ')' : '') + '.'),
++			[ _('Destination') + ' ' + dstIp + ' ' + _('is in the connected set') +
++			(matchedCidr ? ' (' + matchedCidr + ')' : '') + '.' ]),
+ 		E('div', { 'class': 'mwan3-sim-detail-sm ' + components.textClass('muted') },
+ 			_('mwan3 exempts directly connected networks from policy routing before any rule is evaluated. ' +
+ 			  'Traffic is forwarded via the main routing table regardless of configured rules. ' +
+@@ -519,7 +519,7 @@ return view.extend({
+ 					});
+ 				});
+ 			}).catch(function(err) {
+-				dom.content(resultArea, E('p', { 'class': components.textClass('danger') }, String(err)));
++				dom.content(resultArea, E('p', { 'class': components.textClass('danger') }, [ String(err) ]));
+ 			});
+ 		};
+ 
+diff --git a/htdocs/luci-static/resources/view/mwan3/status/detail.js b/htdocs/luci-static/resources/view/mwan3/status/detail.js
+index 0fa4f7a..cc9a9fe 100644
+--- a/htdocs/luci-static/resources/view/mwan3/status/detail.js
++++ b/htdocs/luci-static/resources/view/mwan3/status/detail.js
+@@ -61,13 +61,13 @@ function buildTrackRows(d, trackIps) {
+ 			loss    = [ -1, E('em', { 'class': 'mwan3-muted' }, _('Not enabled')) ];
+ 		} else if (t.status === 'down') {
+ 			latency = [ 1e15, E('span', { 'class': 'mwan3-infinity' }, '\u221e') ];
+-			loss    = [ Math.round(Number(t.packetloss) || 0), E('span', {}, t.packetloss + '%') ];
++			loss    = [ Math.round(Number(t.packetloss) || 0), E('span', {}, [ t.packetloss + '%' ]) ];
+ 		} else if (t.status === 'skipped') {
+ 			latency = [ -1, E('em', { 'class': 'mwan3-muted' }, '-') ];
+ 			loss    = [ -1, E('em', { 'class': 'mwan3-muted' }, '-') ];
+ 		} else {
+-			latency = [ Math.round(Number(t.latency) || 0), E('span', {}, t.latency + ' ms') ];
+-			loss    = [ Math.round(Number(t.packetloss) || 0), E('span', {}, t.packetloss + '%') ];
++			latency = [ Math.round(Number(t.latency) || 0), E('span', {}, [ t.latency + ' ms' ]) ];
++			loss    = [ Math.round(Number(t.packetloss) || 0), E('span', {}, [ t.packetloss + '%' ]) ];
+ 		}
+ 
+ 		return [ components.text(t.ip), [ statusRaw, statusEl ], latency, loss ];
+@@ -84,7 +84,7 @@ function renderInterfacePanel(iface, d) {
+ 		E('strong', { 'class': 'mwan3-detail-label' }, _('Tracking') + ':'),
+ 		components.statusText(ti.label, ti.severity, true),
+ 		E('strong', { 'class': 'mwan3-detail-label' }, _('Score') + ':'),
+-		E('strong', { 'class': 'mwan3-detail-label' }, String(d.score || 0)),
++		E('strong', { 'class': 'mwan3-detail-label' }, [ String(d.score || 0) ]),
+ 	], 'mwan3-detail-header');
+ 
+ 	var trackIps = d.track_ip;
+diff --git a/htdocs/luci-static/resources/view/mwan3/status/overview.js b/htdocs/luci-static/resources/view/mwan3/status/overview.js
+index 130262a..9198ebe 100644
+--- a/htdocs/luci-static/resources/view/mwan3/status/overview.js
++++ b/htdocs/luci-static/resources/view/mwan3/status/overview.js
+@@ -29,7 +29,7 @@ function renderInterfaces(interfaces) {
+ 		];
+ 
+ 		if (si.duration != null)
+-			children.push(E('div', {}, [ E('strong', {}, si.durationLabel + ': '), format.formatDuration(si.duration) ]));
++			children.push(E('div', {}, [ E('strong', {}, [ si.durationLabel + ': ' ]), format.formatDuration(si.duration) ]));
+ 
+ 		return components.card(si.severity, children, 'mwan3-card--sm');
+ 	});
+diff --git a/htdocs/luci-static/resources/view/mwan3/status/routing.js b/htdocs/luci-static/resources/view/mwan3/status/routing.js
+index 5f2fce8..6c3fe44 100644
+--- a/htdocs/luci-static/resources/view/mwan3/status/routing.js
++++ b/htdocs/luci-static/resources/view/mwan3/status/routing.js
+@@ -55,7 +55,7 @@ function ifaceHealth(d) {
+ function ruleRow(label, priority, present, expectPresent) {
+ 	return [
+ 		[
+-			E('strong', {}, label + '\u00a0'),
++			E('strong', {}, [ label + '\u00a0' ]),
+ 			E('span', { 'class': 'mwan3-kv-note' }, _('priority') + '\u00a0' + priority),
+ 		],
+ 		components.presenceBadge(present, expectPresent),
+@@ -83,7 +83,7 @@ function renderIfaceCard(ifname, d) {
+ 		routeLines = d.table.default_routes.map(function(r) {
+ 			var via = r.gateway ? ' via ' + r.gateway : '';
+ 			var dev = r.dev     ? ' dev ' + r.dev     : '';
+-			return E('div', { 'class': 'mwan3-route' }, r.dst + via + dev);
++			return E('div', { 'class': 'mwan3-route' }, [ r.dst + via + dev ]);
+ 		});
+ 	} else {
+ 		routeLines = [ E('div', { 'class': 'mwan3-route-none' },

@@ -1298,7 +1298,7 @@ run_catalog_smoke() {
 	cat_dir="$1/catalog"
 	mkdir -p "$cat_dir"
 	cat > "$cat_dir/check.uc" <<EOF
-import { readfile } from 'fs';
+import { readfile, stat } from 'fs';
 let c = json(readfile('$FOREIGN_DIR/catalog.json'));
 let bad = [];
 for (let f in c.bundle) if (!c.features[f]) push(bad, 'bundle:' + f);
@@ -1309,6 +1309,10 @@ for (let section in [ 'core', 'pfsense', 'opnsense' ])
 	}
 for (let f, e in c.features)
 	for (let p in e.external ?? []) if (!c.external[p]) push(bad, 'external:' + p);
+// Every patch that the catalog names must be in the tree.
+for (let name, e in c.external)
+	for (let p in e.patches ?? [])
+		if (!stat('$PROJECT_DIR/packages/external-patches/' + name + '/' + p)) push(bad, 'patch:' + name + '/' + p);
 // FOREIGN_PACKAGE_MAP.md is generated from the catalog and must list every entry.
 let doc = readfile('$PROJECT_DIR/FOREIGN_PACKAGE_MAP.md') ?? '';
 for (let section in [ 'pfsense', 'opnsense', 'external' ])
