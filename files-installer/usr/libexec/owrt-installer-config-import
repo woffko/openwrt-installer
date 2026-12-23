@@ -455,6 +455,17 @@ config_import_copy_archive_to_ram() {
 	}
 }
 
+# dropbear ignores the root keys when authorized_keys or its directory can be
+# written by the group or by others; a backup keeps the modes of its router.
+config_import_secure_dropbear_keys() {
+	for config_import_key_path in etc/dropbear etc/dropbear/authorized_keys; do
+		config_import_key_path="$CONFIG_IMPORT_APPLY_DIR/$config_import_key_path"
+		if [ -e "$config_import_key_path" ] && [ ! -L "$config_import_key_path" ]; then
+			chmod go-w "$config_import_key_path" || return 1
+		fi
+	done
+}
+
 config_import_prepare_policy() {
 	config_import_requested_policy="$1"
 	config_import_stage="$CONFIG_IMPORT_WORKDIR/stage"
@@ -496,6 +507,10 @@ config_import_prepare_policy() {
 	esac
 	chmod 0755 "$CONFIG_IMPORT_APPLY_DIR/etc" || {
 		CONFIG_IMPORT_ERROR="Could not normalize the filtered etc directory."
+		return 1
+	}
+	config_import_secure_dropbear_keys || {
+		CONFIG_IMPORT_ERROR="Could not secure the imported SSH keys."
 		return 1
 	}
 	CONFIG_IMPORT_POLICY="$config_import_requested_policy"

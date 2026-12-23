@@ -52,6 +52,8 @@ run_valid_policy_smoke() {
 	valid_work_dir="$1/valid-policy"
 	mkdir -p "$valid_work_dir/source"
 	write_valid_tree "$valid_work_dir/source"
+	mkdir -p "$valid_work_dir/source/etc/dropbear"
+	printf '%s\n' 'ssh-ed25519 AAAAfixture admin' > "$valid_work_dir/source/etc/dropbear/authorized_keys"
 	make_archive "$valid_work_dir/source" "$valid_work_dir/backup.tar.gz"
 	valid_out_file="$valid_work_dir/run.out"
 
@@ -72,12 +74,17 @@ run_valid_policy_smoke() {
 		test -f "$CONFIG_IMPORT_APPLY_DIR/etc/config/network"
 		test -f "$CONFIG_IMPORT_APPLY_DIR/etc/config/system"
 		test ! -e "$CONFIG_IMPORT_APPLY_DIR/etc/shadow"
+		# Modes that tar restores as root when the backup has them.
+		chmod 0775 "$CONFIG_IMPORT_WORKDIR/stage/etc/dropbear"
+		chmod 0664 "$CONFIG_IMPORT_WORKDIR/stage/etc/dropbear/authorized_keys"
 		config_import_prepare_policy full
 		test "$(stat -c %a "$CONFIG_IMPORT_APPLY_DIR/etc")" = 755
 		test -f "$CONFIG_IMPORT_APPLY_DIR/etc/shadow"
 		test ! -e "$CONFIG_IMPORT_APPLY_DIR/etc/owrt-installer/interface-map"
 		test ! -e "$CONFIG_IMPORT_APPLY_DIR/etc/uci-defaults/98-installer-network"
 		test ! -e "$CONFIG_IMPORT_APPLY_DIR/etc/openwrt-installer-release"
+		test "$(stat -c %a "$CONFIG_IMPORT_APPLY_DIR/etc/dropbear")" = 755
+		test "$(stat -c %a "$CONFIG_IMPORT_APPLY_DIR/etc/dropbear/authorized_keys")" = 644
 		printf "full_policy=%s\n" "$CONFIG_IMPORT_POLICY"
 		cleanup
 	' sh "$INSTALLER" "$valid_work_dir" > "$valid_out_file" 2>&1 || fail "Valid config import policy smoke failed"
