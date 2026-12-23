@@ -1087,6 +1087,67 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
   present; the LuCI pages of Kea and High Availability return 200 in about
   20 ms.
 
+**Package update (2026-12-23)**
+
+- Embedded OpenWrt 25.12.6 -> 25.12.7 (kernel 6.12.122, r33553-be3d18fc70),
+  with the ImageBuilder and SDK of the same release. External packages,
+  rebuilt with that SDK: mwan3 3.7_beta2-r6 and luci-app-mwan3 3.7_beta2-r3
+  (security and correctness patches in `packages/external-patches/`),
+  ha-cluster 2.0.0-r33, luci-app-ha-cluster 2.0.0-r21, owsync 1.3.0-r8. The
+  offline bundle has 221 packages (20 MiB).
+- luci-app-kea v0.15.2 -> v0.16.0 (`luci-app-kea-0.16.0-r1.apk`, SHA-256
+  `16d8500ad6798e9890dee8359d054c2d6e9e105cc92d3379f177d0354ac91373`), with
+  the same dependencies.
+- cake-autorate-rs r323 needs `speedtest-go` 1.7.10-r7 or later and the
+  feeds have r2, so the catalog now also recommends the `speedtest-go`
+  package of that project. None of the three is bundled.
+- Build: the external packages did not build in a fresh SDK. The SDK
+  toolchain package was not built, so nothing provided `libc.so`, and
+  openssl needs the headers of cryptodev-linux. An SDK that had built other
+  packages before hid both.
+- Defect found and fixed, IPsec: the `IPsec-no-NAT` sections had a list in
+  `dest_ip`. fw4 takes one value there and ignored them, so traffic to the
+  remote subnets over a masquerading uplink left with the uplink address and
+  missed the tunnel policy. The lab tunnel uses a transit network without
+  NAT, so run A never showed it. The converter now writes one section per
+  uplink and subnet, and the smoke test rejects a list in any fw4 option
+  that takes one value. A system imported with an earlier build needs the
+  same correction in `/etc/config/firewall`.
+- Defect found and fixed, upgrades: sysupgrade dropped the hotplug script
+  that restarts Kea when its interfaces appear (Kea then stayed down after
+  the boot, because `br-lan` did not exist yet), the SSH keys of imported
+  users, and the import report. The applier now names them in
+  `/etc/sysupgrade.conf`; the source configuration stays out, because it
+  holds password hashes.
+- Finding, port names: OpenWrt commit `78ad54e1515d` loads `e1000` in the
+  early boot stage. On the lab profile mixed-c (igb, i40e, e1000e, r8169,
+  e1000, and others) the `e1000` port moved from eth9 to eth4 and the former
+  WAN port from eth4 to eth5, the name of the LAN port in the restored
+  configuration. New installations and imports find ports by MAC address and
+  are not affected. The upgrade paths do not correct names; the README
+  describes the manual check. A correction by the installer is an open
+  decision.
+- Finding, netifd: a boot occasionally loses a link event (the kernel has
+  carrier, netifd reports none), and the WAN stays down. It happened in 1 of
+  10 boots of 25.12.6, and on 25.12.7 in 1 of 2 boots of the acceptance and
+  0 of 10 boots of the series, all on a heavily loaded lab host. Both
+  releases have the same netifd, so this is not a regression of the update.
+
+| Check (2026-12-23, `evidence/owrt-25.12.7/`, ISO of `b61c888`) | Result |
+| --- | --- |
+| Run A again (pfSense mixed-c) | ports `exact`, every package installed offline, nothing pending |
+| Kea, Unbound, VIPs, multi-WAN 30/20 and pins, SQM, SNMP, LLDP, WoL, syslog, NTP, Avahi, fw4 | passed; Kea has 2 packet sockets and no duplicate transactions; the skipped IPsec sections above were found later |
+| WAN failover | 12 of 12 connections over the second WAN; the WAN was online 5 s after the link returned, and the probe right after that counted 2 of 12 connections, both over the WAN |
+| LuCI pages of Kea, HA, mwan3, Unbound, SQM, and lldpd | 200 |
+| dropbear 2026.95 | an imported ssh-rsa key logs in; `authorized_keys` with mode 0664 is imported as 0600 (dropbear refuses 0664) |
+| uhttpd | first-boot key P-384, TLS 1.3 |
+| haproxy-advanced 0.2.0, mqtt-metrics 0.1.0, cake-autorate-rs r323 with speedtest-go r7 | install and run |
+| ha-cluster r33 with the official keepalived 2.3.3-r2, one node | MASTER, virtual IP and VRRP rule present, all removed after disabling; two nodes not tested |
+| Safe Upgrade and two sysupgrade cycles, 25.12.6 -> 25.12.7 (two e1000 ports) | passed: partition table, data, settings, and guard kept |
+| sysupgrade of the migrated router, 25.12.6 -> 25.12.7 | host keys, certificate, and data kept; port names moved and additional packages gone as described above. After the README procedure all services returned; Kea needed a manual restart, which the fix above removes |
+| `config-only` Safe Upgrade of the migrated router | boots; the README reinstall commands restored 72 of 72 packages; the Kea and Unbound files are lost by design, so DHCP and DNS stay down |
+| IPsec no-NAT, on the migrated router | list form: traffic to the remote subnet is translated to the uplink address; one value per section: source address kept |
+
 **3.9 CARP and high availability (optional, 4-6 days)**
 
 - Only when both cluster members are migrated together, because CARP and

@@ -27,6 +27,21 @@ DHCP/DHCPv6 clients on WAN, firewall forwarding from LAN to WAN, NAT, SSH, and
 LuCI. Interface selection is saved by MAC address so installed-system device
 names do not need to match names used by the live installer.
 
+## Image contents
+
+| Part | Contents |
+| --- | --- |
+| Target system | OpenWrt `25.12.7` x86/64 (kernel `6.12.122`), ext4, BIOS and UEFI, LuCI with HTTPS, and the installer's `sysupgrade` guard |
+| Live installer | the wizard, storage and rescue tools, the pfSense/OPNsense converter, and read-only UFS and ZFS readers |
+| Offline package bundle | 221 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the external packages below. They are installed only when an imported pfSense or OPNsense configuration needs them |
+
+External packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
+`3.7_beta2-r3` (dl12345, with the patches in `packages/external-patches/`),
+luci-app-kea `0.16.0`, ha-cluster `2.0.0-r33`, luci-app-ha-cluster
+`2.0.0-r21`, and owsync `1.3.0-r8`. Sources, commits, and recommended
+packages that are not bundled are listed in
+[FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
+
 ## Warning
 
 Clean install, USB import, and rescue/reinstall completely erase the selected
@@ -464,6 +479,95 @@ owrt-install --target /dev/nvme0n1 \
 Non-interactive rescue and Safe Upgrade fail closed and never fall back to a
 clean installation.
 
+#### Upgrading an installed system to OpenWrt 25.12.7
+
+A system installed by this project can be upgraded in two ways:
+
+- **Standard `sysupgrade`** with `openwrt-x86-64-target.img.gz` of this
+  build, on the compatible storage profile. It keeps `/etc/config`, the
+  configuration files of installed packages, and the files named in
+  `/etc/sysupgrade.conf`.
+- **Hellforge Safe Upgrade** from the installer ISO. The `config-only` scope
+  restores only `/etc/config`; SSH keys, SSH host keys, and files such as
+  `/etc/kea/kea-dhcp4.conf` are not restored.
+
+Use the standard `sysupgrade` for a system with an imported pfSense or
+OPNsense configuration. After a `config-only` Safe Upgrade its Kea and Unbound
+files are missing, and DHCP and DNS do not work even with the packages
+reinstalled. The full `/etc` scope has not been tested with an imported
+system.
+
+Check two things first.
+
+**Port names can change.** OpenWrt 25.12.7 loads the `e1000` driver earlier
+than 25.12.6 and older (upstream commit `78ad54e1515d`). On a machine that
+has an `e1000` port (Intel PRO/1000 PCI, or the VMware `e1000` adapter) and
+also ports of another driver, such as `igb`, `i40e`, `e1000e`, or `r8169`,
+the `e1000` port can take a lower `ethN` number and move the others up.
+Neither upgrade path renames the ports in the restored configuration, so
+**the LAN bridge can end up on the WAN cable**. Machines whose ports all use
+one driver, and machines without an `e1000` port, are not affected by this
+change. On an affected machine save the names to the data partition before
+the upgrade:
+
+```sh
+for d in /sys/class/net/eth*; do
+	[ -e "$d/device" ] && echo "${d##*/} $(cat "$d/address")"
+done > /mnt/data/port-names
+```
+
+Unplug the WAN cable, upgrade, and compare the list on the local console. If
+the names differ, correct them in `/etc/config/network` and in the other
+files that `grep -rn 'eth[0-9]' /etc/config /etc/kea /etc/avahi` finds, then
+reboot and plug in the WAN cable. A clean installation or a new import is not
+affected: it finds the ports by MAC address.
+
+**Additional packages are not carried over.** Both paths replace the root file
+system, so packages that were added after the installation or by an import
+(mwan3, Kea, Unbound, strongSwan, and others) are gone while their settings
+remain. If Kea and Unbound served the network, DHCP and DNS stay down until
+they are installed again. To reinstall them without a network, copy the
+bundle from the installer ISO to the data partition: choose **Return to
+shell** in the installer (`/dev/sda3` is the data partition here) and run
+
+```sh
+mount /dev/sda3 /mnt
+cp -r /usr/share/owrt-installer/foreign-packages /mnt/
+umount /mnt
+```
+
+An imported system lists its packages in
+`/etc/owrt-installer/foreign/packages-installed.txt`; copy that file to
+`/mnt/data/` before the upgrade. Afterwards run on the upgraded system:
+
+```sh
+cd /mnt/data/foreign-packages
+official="" external=""
+while read -r p; do
+	f=$(awk -F'|' -v n="$p" '$1 == n { print $3 "  external/" $2 }' external/manifest.txt)
+	if [ -n "$f" ]; then
+		echo "$f" | sha256sum -c && external="$external ${f#*  }"
+	else
+		official="$official $p"
+	fi
+done < /mnt/data/packages-installed.txt
+set --
+for i in */packages.adb; do set -- "$@" --repository "$PWD/$i"; done
+apk --repositories-file /dev/null --network=no "$@" add $official
+apk --repositories-file /dev/null --network=no --allow-untrusted add $external
+reboot
+```
+
+The `*.apk-new` files that appear in `/etc/config` are package defaults; the
+existing settings stay in use.
+
+With a working uplink, `apk update && apk add` installs the official packages
+as well. The external packages have no feed.
+
+OpenWrt 25.12.7 ships dropbear 2026.95, which ignores an `authorized_keys`
+file that its group or others can write. The installer removes these
+permissions from imported keys.
+
 Useful diagnostics:
 
 ```sh
@@ -594,7 +698,7 @@ OWRT_UI_MODE=dialog owrt-install
 mode the local Linux console uses the required `whiptail` package. SSH and
 xterm-compatible terminals keep the native ANSI backend so SGR mouse support
 remains available. The optional `dialog --mouse` backend is still supported,
-but OpenWrt `25.12.5` does not currently provide that package in this feed.
+but the OpenWrt `25.12.7` feeds do not provide that package.
 
 Before the final destructive confirmation, the review screen offers a safe
 action menu: continue to the exact `ERASE /dev/...` prompt, edit storage size,
