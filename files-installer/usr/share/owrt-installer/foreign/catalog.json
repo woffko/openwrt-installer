@@ -112,9 +112,9 @@
 			"license": "GPL-2.0", "status": "beta"
 		},
 		"luci-app-kea": {
-			"repo": "woffko/luci-app-kea", "tag": "v0.15.3",
-			"asset": "luci-app-kea-0.15.3-r1.apk",
-			"sha256": "dfe3233d1cd0c665b20c23e73691f612b53506e5d5c4f88b997ba0a8908a67e3",
+			"repo": "woffko/luci-app-kea", "tag": "v0.16.0",
+			"asset": "luci-app-kea-0.16.0-r1.apk",
+			"sha256": "16d8500ad6798e9890dee8359d054c2d6e9e105cc92d3379f177d0354ac91373",
 			"build": "release", "arch": "noarch", "license": "Apache-2.0", "status": "alpha"
 		},
 		"ha-cluster": {

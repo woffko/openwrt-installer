@@ -43,7 +43,7 @@ built with the files of `packages/external-patches/`.
 | --- | --- | --- | --- | --- | --- |
 | `mwan3` | [dl12345/mwan3](https://github.com/dl12345/mwan3) | openwrt-25.12-beta at `60d073ab9d39` with project patches | `mwan3-3.7_beta2-r6.apk` | beta | yes |
 | `luci-app-mwan3` | [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3) | openwrt-25.12-beta at `2f2d77c59bff` with project patches | `luci-app-mwan3-26.999.3.7_beta2-r3.apk` | beta | yes |
-| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.15.3 | `luci-app-kea-0.15.3-r1.apk` | alpha | yes |
+| `luci-app-kea` | [woffko/luci-app-kea](https://github.com/woffko/luci-app-kea) | v0.16.0 | `luci-app-kea-0.16.0-r1.apk` | alpha | yes |
 | `ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `ha-cluster-2.0.0-r33.apk` | beta | yes |
 | `owsync` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `owsync-1.3.0-r8.apk` | beta | yes |
 | `luci-app-ha-cluster` | [woffko/openwrt-ha-feed](https://github.com/woffko/openwrt-ha-feed) | master at `86a1f5aae263` | `luci-app-ha-cluster-2.0.0-r21.apk` | beta | yes |

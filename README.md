@@ -332,7 +332,7 @@ OpenVPN client authentication, IPsec pre-shared keys) are transferred.
 Only the OpenWrt packages that the converted settings need are installed,
 from an offline bundle in the installer image: official packages with the
 signed feed indexes of the embedded release, and packages from outside the
-feeds (mwan3, luci-app-mwan3, luci-app-kea 0.15.3, and ha-cluster, owsync,
+feeds (mwan3, luci-app-mwan3, luci-app-kea 0.16.0, and ha-cluster, owsync,
 and luci-app-ha-cluster from woffko/openwrt-ha-feed) built from pinned
 sources or pinned by SHA-256, installed only after their checksum matches.
 Installed packages of the source system are mapped to OpenWrt equivalents
