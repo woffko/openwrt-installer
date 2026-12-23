@@ -512,12 +512,14 @@ the upgrade:
 
 ```sh
 for d in /sys/class/net/eth*; do
-	[ -e "$d/device" ] && echo "${d##*/} $(cat "$d/address")"
+	[ -e "$d/device" ] || continue
+	echo "${d##*/} $(cat "$d/bonding_slave/perm_hwaddr" 2>/dev/null || cat "$d/address")"
 done > /mnt/data/port-names
 ```
 
-Unplug the WAN cable, upgrade, and compare the list on the local console. If
-the names differ, correct them in `/etc/config/network` and in the other
+Unplug the WAN cable, upgrade, run the loop again on the local console
+without the redirection, and compare the output with the saved list. If the
+names differ, correct them in `/etc/config/network` and in the other
 files that `grep -rn 'eth[0-9]' /etc/config /etc/kea /etc/avahi` finds, then
 reboot and plug in the WAN cable. A clean installation or a new import is not
 affected: it finds the ports by MAC address.

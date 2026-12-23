@@ -1146,6 +1146,7 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
 | Safe Upgrade and two sysupgrade cycles, 25.12.6 -> 25.12.7 (two e1000 ports) | passed: partition table, data, settings, and guard kept |
 | sysupgrade of the migrated router, 25.12.6 -> 25.12.7 | host keys, certificate, and data kept; port names moved and additional packages gone as described above. After the README procedure all services returned; Kea needed a manual restart, which the fix above removes |
 | `config-only` Safe Upgrade of the migrated router | boots; the README reinstall commands restored 72 of 72 packages; the Kea and Unbound files are lost by design, so DHCP and DNS stay down |
+| Fixes, ISO of `48ad33b`: run A again, then sysupgrade with the 25.12.7 target image and the README reinstall commands | fw4 skips no section and has one no-NAT rule per uplink; the hotplug script, the keys of the imported user, and the import report are kept; Kea, Unbound, mwan3, strongSwan, SNMP, and LLDP start without manual steps |
 | IPsec no-NAT, on the migrated router | list form: traffic to the remote subnet is translated to the uplink address; one value per section: source address kept |
 
 **3.9 CARP and high availability (optional, 4-6 days)**
