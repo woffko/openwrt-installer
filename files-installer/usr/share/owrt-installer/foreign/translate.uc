@@ -58,7 +58,12 @@ function make_ctx(model, mapping, opts) {
 	ctx.conv = (msg) => push(ctx.rep.converted, msg);
 	ctx.approx = (msg) => push(ctx.rep.approximated, msg);
 	ctx.skip = (msg) => push(ctx.rep.skipped, msg);
-	ctx.need = (f) => { ctx.needed[f] = true; };
+	// Features with packages from outside the feeds are left out on request.
+	ctx.declined = (f) => opts.unofficial === false && length(opts.catalog?.features?.[f]?.external ?? []) > 0;
+	ctx.need = (f) => {
+		if (!ctx.declined(f))
+			ctx.needed[f] = true;
+	};
 	ctx.recommend = (f) => { ctx.recommended[f] = true; };
 
 	ctx.op = function(config, kind, a, b, c) {
@@ -418,7 +423,7 @@ function translate_interfaces(ctx) {
 				metric += 10;
 			}
 
-		ctx.approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics${length(model.gateway_groups) || (model.product == 'opnsense' && model.gw_switch_default) ? ' (mwan3 handles failover and balancing)' : ''}.`);
+		ctx.approx(`Multiple uplinks (${join(', ', uplinks)}): ${primary} is preferred; others get higher route metrics${length(model.gateway_groups) || (model.product == 'opnsense' && model.gw_switch_default) ? (ctx.declined('multiwan') ? '' : ' (mwan3 handles failover and balancing)') : ''}.`);
 	}
 
 	ctx.uplinks = uplinks;

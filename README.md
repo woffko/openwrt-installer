@@ -55,9 +55,9 @@ names do not need to match names used by the live installer.
 | --- | --- |
 | Target system | OpenWrt `25.12.7` x86/64 (kernel `6.12.122`), ext4, BIOS and UEFI, LuCI with HTTPS, and the installer's `sysupgrade` guard |
 | Live installer | the wizard, storage and rescue tools, the pfSense/OPNsense converter, and read-only UFS and ZFS readers |
-| Offline package bundle | 221 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the external packages below. They are installed only when an imported pfSense or OPNsense configuration needs them |
+| Offline package bundle | 221 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
 
-External packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
+Unofficial packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
 `3.7_beta2-r3` (dl12345, with the patches in `packages/external-patches/`),
 luci-app-kea `0.16.0`, ha-cluster `2.0.0-r33`, luci-app-ha-cluster
 `2.0.0-r21`, and owsync `1.3.0-r8`. Sources, commits, and recommended
@@ -380,6 +380,27 @@ Installed packages of the source system are mapped to OpenWrt equivalents
 and listed as recommendations; see
 [FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
 
+**Unofficial packages.** The packages from outside the feeds are made for the
+OpenWrt release on the installer medium. If the configuration can use them, the
+installer asks:
+
+- **Yes** (default): the embedded OpenWrt image of this installer is written,
+  even if a newer official release was downloaded, together with what the
+  configuration needs of luci-app-kea (web pages for Kea), mwan3 and
+  luci-app-mwan3 (several uplinks), and ha-cluster, luci-app-ha-cluster, and
+  owsync (high availability). Upgrade such a system only with a newer release
+  of this installer: an image from openwrt.org has none of these packages.
+- **No**: only official OpenWrt packages are installed, and a downloaded newer
+  release can be used. Kea itself is an official package and stays. Gateway
+  groups, rules with a gateway, the web pages for Kea, and the high
+  availability packages are left out and listed in the report.
+
+`--foreign-unofficial yes|no` answers the question in automation; the default
+is `yes`. For a downloaded release the installer fetches the official import
+packages of that release into RAM before the disk is touched, checked against
+the signed indexes. Safe Upgrade and rescue ask the same question when the
+installed system uses unofficial packages and a newer release was downloaded.
+
 A source with CARP virtual IPs gets keepalived, ha-cluster, owsync, and the
 LuCI page Services > High Availability installed but disabled (with Kea, also
 Kea's `kea-hook-ha` and `kea-hook-lease-cmds`), so that a cluster can be set
@@ -407,7 +428,7 @@ exactly:
 ```sh
 owrt-install --target /dev/sda --import-foreign-disk
 owrt-install --target /dev/sda --import-foreign-disk /dev/sda3 \
-  --foreign-dhcp dnsmasq --foreign-dns unbound
+  --foreign-dhcp dnsmasq --foreign-dns unbound --foreign-unofficial no
 owrt-install --target /dev/sda --import-foreign /path/to/config.xml \
   --accept-inferred-mapping
 owrt-install --target /dev/sda --import-foreign /path/to/backup.xml \
@@ -514,16 +535,14 @@ A system installed by this project can be upgraded in two ways:
   configuration files of installed packages, and the files named in
   `/etc/sysupgrade.conf`.
 - **Hellforge Safe Upgrade** from the installer ISO. The `config-only` scope
-  restores only `/etc/config`; SSH keys, SSH host keys, and files such as
-  `/etc/kea/kea-dhcp4.conf` are not restored.
+  restores only `/etc/config`; SSH keys and SSH host keys are not restored.
+  The files of a pfSense or OPNsense import, such as `/etc/kea` and
+  `/etc/unbound`, are kept in every scope.
 
-Use the standard `sysupgrade` for a system with an imported pfSense or
-OPNsense configuration. After a `config-only` Safe Upgrade its Kea and Unbound
-files are missing, and DHCP and DNS do not work even with the packages
-reinstalled. The full `/etc` scope has not been tested with an imported
-system.
+Both ways have been tested in a virtual machine with an imported system. The
+full `/etc` scope has not been tested with one.
 
-Check two things first.
+Two things to know first.
 
 **Port names can change.** OpenWrt 25.12.7 loads the `e1000` driver earlier
 than 25.12.6 and older (upstream commit `78ad54e1515d`). On a machine that
@@ -550,47 +569,27 @@ files that `grep -rn 'eth[0-9]' /etc/config /etc/kea /etc/avahi` finds, then
 reboot and plug in the WAN cable. A clean installation or a new import is not
 affected: it finds the ports by MAC address.
 
-**Additional packages are not carried over.** Both paths replace the root file
-system, so packages that were added after the installation or by an import
-(mwan3, Kea, Unbound, strongSwan, and others) are gone while their settings
-remain. If Kea and Unbound served the network, DHCP and DNS stay down until
-they are installed again. To reinstall them without a network, copy the
-bundle from the installer ISO to the data partition: choose **Return to
-shell** in the installer (`/dev/sda3` is the data partition here) and run
+**Packages.** Both paths replace the root file system. The packages of a
+pfSense or OPNsense import come back without a network:
 
-```sh
-mount /dev/sda3 /mnt
-cp -r /usr/share/owrt-installer/foreign-packages /mnt/
-umount /mnt
-```
+- Safe Upgrade and rescue install them again before the first boot.
+- After `sysupgrade` with a target image of this project (v1.0-beta.4 or
+  newer), the service `owrt-installer-packages` installs them on the first
+  boot from the copy in the image and restarts the router once. DHCP and DNS
+  start after that restart; allow a few minutes. The log is
+  `/etc/owrt-installer/foreign/packages-restore.log`.
 
-An imported system lists its packages in
-`/etc/owrt-installer/foreign/packages-installed.txt`; copy that file to
-`/mnt/data/` before the upgrade. Afterwards run on the upgraded system:
+This does not cover:
 
-```sh
-cd /mnt/data/foreign-packages
-official="" external=""
-while read -r p; do
-	f=$(awk -F'|' -v n="$p" '$1 == n { print $3 "  external/" $2 }' external/manifest.txt)
-	if [ -n "$f" ]; then
-		echo "$f" | sha256sum -c && external="$external ${f#*  }"
-	else
-		official="$official $p"
-	fi
-done < /mnt/data/packages-installed.txt
-set --
-for i in */packages.adb; do set -- "$@" --repository "$PWD/$i"; done
-apk --repositories-file /dev/null --network=no "$@" add $official
-apk --repositories-file /dev/null --network=no --allow-untrusted add $external
-reboot
-```
+- an image from openwrt.org, or one from Attended Sysupgrade: it has neither
+  the service nor the packages. The settings remain, but without Kea and
+  Unbound there is no DHCP and DNS. Upgrade again with an image of this project;
+- packages that were added by hand. Install them again with `apk add`. This
+  includes dnsmasq-ha and lease-sync from woffko/openwrt-ha-feed: after an
+  upgrade the stock dnsmasq is back.
 
 The `*.apk-new` files that appear in `/etc/config` are package defaults; the
 existing settings stay in use.
-
-With a working uplink, `apk update && apk add` installs the official packages
-as well. The external packages have no feed.
 
 OpenWrt 25.12.7 ships dropbear 2026.95, which ignores an `authorized_keys`
 file that its group or others can write. The installer removes these

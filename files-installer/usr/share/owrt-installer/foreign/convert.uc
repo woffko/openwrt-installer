@@ -94,9 +94,10 @@ function parse_args(args) {
 
 			o.maps[m[1]] = m[2];
 		}
-		else if (a == '--dhcp' || a == '--dns' || a == '--luci-kea') {
+		else if (a == '--dhcp' || a == '--dns' || a == '--luci-kea' || a == '--unofficial') {
 			let v = args[++i] ?? '';
-			let ok = { '--dhcp': [ 'kea', 'dnsmasq' ], '--dns': [ 'unbound', 'dnsmasq' ], '--luci-kea': [ 'yes', 'no' ] }[a];
+			let ok = { '--dhcp': [ 'kea', 'dnsmasq' ], '--dns': [ 'unbound', 'dnsmasq' ], '--luci-kea': [ 'yes', 'no' ],
+				'--unofficial': [ 'yes', 'no' ] }[a];
 
 			if (!(v in ok))
 				fail(2, `Invalid ${a} value: ${v}`);
@@ -175,6 +176,7 @@ function cmd_analyze(args) {
 	let result = translate(model, mapping, {
 		zoneinfo: load_zoneinfo(o.zoneinfo), catalog,
 		dhcp: o.dhcp, dns: o.dns, luci_kea: o['luci-kea'] == null ? null : (o['luci-kea'] == 'yes'),
+		unofficial: o.unofficial != 'no',
 	});
 
 	mkdir(o.out);
@@ -308,6 +310,7 @@ function cmd_analyze(args) {
 	const STATUS = {
 		converted: 'settings converted', unused: 'not converted (see above)', package: 'OpenWrt package recommended',
 		installed: 'OpenWrt packages installed disabled, settings not converted',
+		declined: 'not installed: it needs unofficial packages, which were declined',
 		builtin: 'built into OpenWrt', none: 'no OpenWrt equivalent', alpha: 'external package (alpha)',
 	};
 
@@ -322,6 +325,11 @@ function cmd_analyze(args) {
 
 	for (let e in filter(pk.external, (e) => e.use == 'required'))
 		push(text, `  external: ${e.name} (${e.repo ?? 'unknown repository'} ${e.tag ?? ''})`);
+
+	if (length(filter(pk.external, (e) => e.use == 'required')))
+		push(text, '  The external packages have no OpenWrt feed. Upgrade this system only with a newer',
+			'  release of the OpenWrt x86 installer (Safe Upgrade, or sysupgrade with its target',
+			'  image); an image from openwrt.org removes them.');
 
 	if (length(pk.recommended) || length(filter(pk.external, (e) => e.use != 'required'))) {
 		push(text, '', 'Recommended OpenWrt packages (not installed; settings need manual work):');

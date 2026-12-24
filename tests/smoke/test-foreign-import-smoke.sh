@@ -964,7 +964,7 @@ run_disk_smoke() {
 	# Interactive: the found firewall is the first installation type; the
 	# review screen switches DHCP from Kea to dnsmasq, then continues.
 	printf '%s\n' "/dev/sda3|zfs|/dev/sda|33283899392|$zfs" > "$disk_dir/partitions1"
-	printf '%s\n' 1 1 12 3 11 '' '' > "$disk_dir/answers"
+	printf '%s\n' 1 1 1 12 3 11 '' '' > "$disk_dir/answers"
 	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \
 		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" sh -eu -c '
 		. "$1"
@@ -987,6 +987,29 @@ run_disk_smoke() {
 	assert_contains "$disk_dir/interactive.out" 'DHCP server: dnsmasq instead of Kea'
 	assert_contains "$disk_dir/interactive.out" 'DNS server: Unbound (as in the source)'
 	assert_contains "$disk_dir/interactive.out" 'Saved configuration from 2026-11-18 '
+	assert_contains "$disk_dir/interactive.out" 'This configuration can use unofficial packages: luci-app-kea (web pages for the Kea DHCP server); ha-cluster, luci-app-ha-cluster, owsync (high availability, HA); luci-app-mwan3, mwan3 (several uplinks).'
+	assert_contains "$disk_dir/interactive.out" '[x] Use unofficial packages: ha-cluster luci-app-ha-cluster luci-app-kea luci-app-mwan3 mwan3 owsync'
+	assert_contains "$disk_dir/interactive.out" 'Unofficial packages: ha-cluster luci-app-ha-cluster luci-app-mwan3 mwan3 owsync (upgrade only with a newer release of this installer)'
+
+	# Declined: Kea stays without its web pages, and nothing external is left.
+	printf '%s\n' 1 1 2 12 3 11 '' '' > "$disk_dir/answers-official"
+	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \
+		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/sda
+		scan_foreign_disks_for_menu
+		select_installation_type
+		prepare_interactive_foreign_import "disk:${SELECTED_INSTALL_MODE#foreign-disk:}"
+		printf "dhcp=%s luci=%s choice=%s external=%s\n" "$FOREIGN_DHCP_BACKEND" "$FOREIGN_LUCI_KEA" \
+			"$FOREIGN_UNOFFICIAL_CHOICE" "$(foreign_import_unofficial_packages)"
+		foreign_import_summary_lines
+		cleanup
+	' sh "$INSTALLER" "$disk_dir" < "$disk_dir/answers-official" > "$disk_dir/official.out" 2>&1 ||
+		{ sed -n '1,200p' "$disk_dir/official.out" >&2; fail "Import without unofficial packages failed"; }
+	assert_contains "$disk_dir/official.out" '[ ] Use unofficial packages'
+	assert_contains "$disk_dir/official.out" 'dhcp=kea luci=no choice=no external='
+	assert_contains "$disk_dir/official.out" 'Unofficial packages: none (declined)'
 
 	# The same entries are offered when the target already has an OpenWrt.
 	printf '%s\n' 5 > "$disk_dir/answers-existing"
@@ -1084,13 +1107,14 @@ run_phase3_dhcpdns_smoke() {
 	write_zoneinfo "$p3_dir/zoneinfo.uc"
 
 	for product in pfsense-2.7.2 opnsense-26.7; do
-		for stack in default dnsmasq-dns dnsmasq-dhcp dnsmasq-both no-luci; do
+		for stack in default dnsmasq-dns dnsmasq-dhcp dnsmasq-both no-luci official; do
 			case "$stack" in
 				default) set -- ;;
 				dnsmasq-dns) set -- --dns dnsmasq ;;
 				dnsmasq-dhcp) set -- --dhcp dnsmasq ;;
 				dnsmasq-both) set -- --dhcp dnsmasq --dns dnsmasq ;;
 				no-luci) set -- --luci-kea no ;;
+				official) set -- --unofficial no ;;
 			esac
 			convert analyze --config "$FIXTURES/$product-mixed-c.xml" --inventory "$p3_dir/inventory.txt" \
 				--out "$p3_dir/$product-$stack" --zoneinfo "$p3_dir/zoneinfo.uc" "$@" ||
@@ -1127,6 +1151,19 @@ run_phase3_dhcpdns_smoke() {
 		assert_contains "$out/report.txt" 'ha-cluster is installed disabled for a cluster set up under Services > High Availability.'
 		assert_not_contains "$p3_dir/$product-no-luci/packages.txt" 'luci-app-kea'
 		assert_contains "$p3_dir/$product-no-luci/summary.txt" 'luci_kea=no'
+		# Without unofficial packages: Kea stays, what needs the others does not.
+		assert_contains "$out/report.txt" 'Upgrade this system only with a newer'
+		official="$p3_dir/$product-official"
+		assert_not_contains "$official/packages.txt" 'external|'
+		assert_not_contains "$official/packages.txt" 'keepalived'
+		assert_contains "$official/packages.txt" 'required|kea-dhcp4'
+		assert_contains "$official/summary.txt" 'dhcp_backend=kea'
+		assert_contains "$official/summary.txt" 'luci_kea=no'
+		assert_not_contains "$official/plan.json" 'mwan3'
+		assert_not_contains "$official/report.txt" 'Upgrade this system only with a newer'
+		assert_not_contains "$official/report.txt" '-> mwan3'
+		assert_contains "$official/report.txt" 'they need mwan3, an unofficial package, which was declined.'
+		assert_contains "$official/report.txt" 'CARP / high availability: not installed: it needs unofficial packages, which were declined [ha]'
 		assert_contains "$p3_dir/$product-dnsmasq-both/summary.txt" 'dhcp_backend=dnsmasq'
 		assert_contains "$p3_dir/$product-dnsmasq-both/summary.txt" 'dns_backend=dnsmasq'
 		assert_not_contains "$p3_dir/$product-dnsmasq-both/packages.txt" 'kea'

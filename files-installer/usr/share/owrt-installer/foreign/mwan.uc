@@ -45,6 +45,11 @@ export function emit(ctx) {
 	if (!length(m.gateway_groups) && !length(rules) && !switching)
 		return;
 
+	if (ctx.declined('multiwan')) {
+		ctx.skip('Gateway groups, gateway switching, and rules with a gateway are not converted: they need mwan3, an unofficial package, which was declined. The preferred uplink carries all traffic.');
+		return;
+	}
+
 	let ifaces = {};
 	let members = {};
 	let used_names = {};

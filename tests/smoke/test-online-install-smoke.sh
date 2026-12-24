@@ -146,7 +146,7 @@ EOF
 	}
 
 	fetch_case newer 25.12.8 "$good_sum" 0 kea-dhcp4-3.0.2-r1.apk
-	assert_contains "$case_dir/newer.out" "result=ok version=25.12.8 files=./external/mwan3-1.apk ./packages_x86_64_base/kea-dhcp4-3.0.2-r1.apk ./targets_x86_64_kmods_6.12.130-1-abc123/kmod-wireguard-6.12.130-r1.apk"
+	assert_contains "$case_dir/newer.out" "result=ok version=25.12.8 files=./packages_x86_64_base/kea-dhcp4-3.0.2-r1.apk ./targets_x86_64_kmods_6.12.130-1-abc123/kmod-wireguard-6.12.130-r1.apk"
 	assert_contains "$case_dir/downloads" 'url = "https://downloads.openwrt.org/releases/25.12.8/targets/x86/64/kmods/6.12.130-1-abc123/kmod-wireguard-6.12.130-r1.apk"'
 	assert_contains "$case_dir/apk-calls" "--keys-dir $case_dir/keys"
 	assert_contains "$case_dir/apk-calls" "fetch --recursive --url --simulate kea-dhcp4 kmod-wireguard"
@@ -164,6 +164,84 @@ EOF
 
 	fetch_case badname 25.12.8 "$good_sum" 0 'x".apk'
 	assert_contains "$case_dir/badname.out" "result=failed version=25.12.7 error=The package index names an unexpected file."
+}
+
+# Unofficial packages exist for the embedded release only. The wizard returns
+# to the embedded image for them and keeps the downloaded one for other choices.
+run_unofficial_payload_smoke() {
+	case_dir="$1/unofficial"
+	mkdir -p "$case_dir/embedded/external" "$case_dir/kept/etc/owrt-installer/foreign"
+	printf '%s\n' 'openwrt_version=25.12.7' 'package=kea' > "$case_dir/embedded/bundle.txt"
+	printf 'mwan3|mwan3-1.apk|0|\nluci-app-kea|luci-app-kea-1.apk|0|\n' > "$case_dir/embedded/external/manifest.txt"
+	printf 'kea\nmwan3\n' > "$case_dir/kept/etc/owrt-installer/foreign/packages-installed.txt"
+
+	# payload_case NAME YES ANSWER SCRIPT
+	payload_case() {
+		printf '%s\n' "$3" '' > "$case_dir/answers"
+		OWRT_INSTALL_TEST_SOURCE_ONLY=1 UI_LIB="$UI_LIB" OWRT_UI_MODE=line TERM=dumb TMPDIR="$case_dir" \
+		OWRT_FOREIGN_BUNDLE_DIR="$case_dir/embedded" sh -eu -c '
+			. "$1"
+			INSTALL_LOG="$2/install.log"
+			ASSUME_YES="$3"
+			TARGET=/dev/test-target
+			ui_install_stage() { :; }
+			verify_payload() {
+				case "$PAYLOAD_SOURCE_ID" in embedded) PAYLOAD_VERSION=25.12.7 ;; *) PAYLOAD_VERSION=25.12.8 ;; esac
+				[ "$(basename "$PAYLOAD")" != "online.img.gz" ] || {
+					PAYLOAD_VERSION=25.12.8
+					PAYLOAD_SOURCE_ID=downloaded-official
+				}
+			}
+			storage_prepare_target_geometry() { printf "geometry=%s:%s\n" "$1" "$PAYLOAD_VERSION"; }
+			state() { printf "%s=%s:%s:%s\n" "$1" "$PAYLOAD_SOURCE_ID" "$PAYLOAD_VERSION" "$(basename "$FOREIGN_BUNDLE_DIR")"; }
+			PAYLOAD="$2/online.img.gz"
+			MANIFEST="$2/online.json"
+			PAYLOAD_SOURCE_ID=downloaded-official
+			PAYLOAD_VERSION=25.12.8
+			FOREIGN_BUNDLE_DIR="$2/downloaded"
+			FOREIGN_WORKDIR="$2/work"
+			mkdir -p "$FOREIGN_WORKDIR/out"
+			STORAGE_RESCUE_FOREIGN_DIR="$2/kept"
+			STORAGE_EXISTING_VERSION=25.12.7
+			eval "$4"
+			FOREIGN_WORKDIR=""
+			STORAGE_RESCUE_FOREIGN_DIR=""
+			cleanup
+		' sh "$INSTALLER" "$case_dir" "$2" "$4" < "$case_dir/answers" > "$case_dir/$1.out" 2>&1 || {
+			cat "$case_dir/$1.out" >&2
+			fail "unofficial package case $1 failed"
+		}
+	}
+
+	# shellcheck disable=SC2016 # Expanded in the sourced installer.
+	payload_case import 0 '' '
+		echo "external|mwan3" > "$FOREIGN_WORKDIR/out/packages.txt"
+		select_payload_for_foreign_import; state import
+		use_online_payload; state back
+		echo "required|kea" > "$FOREIGN_WORKDIR/out/packages.txt"
+		select_payload_for_foreign_import; state official
+		printf "choice=%s\n" "$FOREIGN_UNOFFICIAL_CHOICE"'
+	assert_contains "$case_dir/import.out" 'geometry=/dev/test-target:25.12.7'
+	assert_contains "$case_dir/import.out" 'import=embedded:25.12.7:embedded'
+	assert_contains "$case_dir/import.out" 'back=downloaded-official:25.12.8:downloaded'
+	assert_contains "$case_dir/import.out" 'official=downloaded-official:25.12.8:downloaded'
+	assert_contains "$case_dir/import.out" 'choice=no'
+
+	payload_case keep 0 1 'select_payload_for_rescue; state rescue'
+	assert_contains "$case_dir/keep.out" 'This system uses unofficial packages: mwan3 (several uplinks). They are not available for OpenWrt 25.12.8.'
+	assert_contains "$case_dir/keep.out" 'rescue=embedded:25.12.7:embedded'
+	payload_case drop 0 2 'select_payload_for_rescue; state rescue'
+	assert_contains "$case_dir/drop.out" 'rescue=downloaded-official:25.12.8:downloaded'
+	payload_case unattended 1 '' 'select_payload_for_rescue; state rescue'
+	assert_contains "$case_dir/unattended.out" 'rescue=embedded:25.12.7:embedded'
+	# Never a downgrade: the medium is older than the installed system.
+	payload_case older-medium 1 '' 'STORAGE_EXISTING_VERSION=25.12.8; select_payload_for_rescue; state rescue'
+	assert_contains "$case_dir/older-medium.out" 'They will be missing.'
+	assert_contains "$case_dir/older-medium.out" 'rescue=downloaded-official:25.12.8:downloaded'
+	# shellcheck disable=SC2016 # Expanded in the sourced installer.
+	payload_case plain 0 '' ': > "$STORAGE_RESCUE_FOREIGN_DIR/etc/owrt-installer/foreign/packages-installed.txt"
+		select_payload_for_rescue; state rescue'
+	assert_contains "$case_dir/plain.out" 'rescue=downloaded-official:25.12.8:downloaded'
 }
 
 run_netinstall_pppoe_smoke() {
@@ -525,6 +603,7 @@ write_fake_usign "$fake_bin/usign"
 write_fake_fdisk "$fake_bin/fdisk"
 run_netinstall_umask_smoke "$work_dir"
 run_netinstall_import_packages_smoke "$work_dir"
+run_unofficial_payload_smoke "$work_dir"
 run_netinstall_pppoe_smoke "$work_dir"
 run_auto_dhcp_smoke "$work_dir"
 run_latest_check_smoke "$work_dir"

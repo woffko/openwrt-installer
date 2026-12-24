@@ -74,6 +74,9 @@ FOREIGN_PASSWORD_FILE_REQUEST=""
 FOREIGN_DISK_REQUEST=""
 FOREIGN_DHCP_CHOICE=""
 FOREIGN_LUCI_KEA_CHOICE=""
+FOREIGN_UNOFFICIAL_REQUEST=""
+PAYLOAD_LOCKED=0
+ONLINE_PAYLOAD=""
 FOREIGN_DNS_CHOICE=""
 FOREIGN_ACCEPT_INFERRED=0
 CONFIG_IMPORT_POLICY_REQUEST=""
@@ -519,6 +522,11 @@ A source that served DHCP with Kea keeps Kea and gets luci-app-kea unless
 --foreign-dhcp dnsmasq or --foreign-luci-kea no is given; a source that
 resolved DNS with Unbound keeps Unbound unless --foreign-dns dnsmasq is given.
 Other sources use dnsmasq and odhcpd, the OpenWrt defaults.
+An import can use unofficial packages: luci-app-kea, mwan3 for several uplinks,
+and ha-cluster for high availability. They exist for the embedded OpenWrt only,
+so the embedded image is then installed even with --download-latest, and later
+upgrades need a newer release of this installer. --foreign-unofficial no leaves
+them out, together with the settings that need them.
 --storage-profile accepts compatible, expanded, fill, or custom. Compatible is
 the default and creates an ext4 /mnt/data partition from 80% of the space after
 the unchanged image root, leaving 20% unallocated. --data-partition accepts
@@ -1299,6 +1307,83 @@ prepare_online_import_packages() {
 	done
 	autostart_serial_marker "OWRT_INSTALLER_NETINSTALL_IMPORT_PACKAGES=$(foreign_import_bundle_version)"
 	return 0
+}
+
+refresh_selected_payload() {
+	ui_install_stage "Verify payload" "Checking the OpenWrt $1 image." "$INSTALL_LOG"
+	verify_payload
+	ui_set_payload_version "$PAYLOAD_VERSION"
+	storage_prepare_target_geometry "$TARGET" || die "$STORAGE_ERROR"
+	autostart_serial_marker "OWRT_INSTALLER_PAYLOAD_SELECTED=$PAYLOAD_SOURCE_ID:$PAYLOAD_VERSION"
+}
+
+# Unofficial packages need the embedded image. A downloaded one stays in RAM
+# for the case that the user goes back and chooses something else.
+use_embedded_payload() {
+	[ "$PAYLOAD_SOURCE_ID" = "downloaded-official" ] || return 0
+	ONLINE_PAYLOAD="$PAYLOAD"
+	ONLINE_MANIFEST="$MANIFEST"
+	ONLINE_PAYLOAD_BOOT_MODE="$PAYLOAD_BOOT_MODE"
+	ONLINE_PAYLOAD_URL="$PAYLOAD_URL"
+	ONLINE_PAYLOAD_RAM_AVAILABLE="$PAYLOAD_RAM_AVAILABLE"
+	ONLINE_PAYLOAD_RAM_REQUIRED="$PAYLOAD_RAM_REQUIRED"
+	ONLINE_BUNDLE_DIR="$FOREIGN_BUNDLE_DIR"
+	reset_to_embedded_payload
+	refresh_selected_payload "embedded"
+	log "Installing the embedded OpenWrt $PAYLOAD_VERSION, which has the unofficial packages"
+}
+
+use_online_payload() {
+	[ -n "$ONLINE_PAYLOAD" ] || return 0
+	PAYLOAD="$ONLINE_PAYLOAD"
+	MANIFEST="$ONLINE_MANIFEST"
+	PAYLOAD_BOOT_MODE="$ONLINE_PAYLOAD_BOOT_MODE"
+	PAYLOAD_URL="$ONLINE_PAYLOAD_URL"
+	PAYLOAD_RAM_AVAILABLE="$ONLINE_PAYLOAD_RAM_AVAILABLE"
+	PAYLOAD_RAM_REQUIRED="$ONLINE_PAYLOAD_RAM_REQUIRED"
+	FOREIGN_BUNDLE_DIR="$ONLINE_BUNDLE_DIR"
+	ONLINE_PAYLOAD=""
+	refresh_selected_payload "downloaded"
+}
+
+select_payload_for_foreign_import() {
+	[ "$PAYLOAD_SOURCE_ID" = "downloaded-official" ] || return 0
+	if foreign_import_uses_unofficial; then
+		use_embedded_payload
+	else
+		FOREIGN_UNOFFICIAL_CHOICE=no
+	fi
+}
+
+# The same rule for an installed system that uses unofficial packages.
+select_payload_for_rescue() {
+	[ "$PAYLOAD_SOURCE_ID" = "downloaded-official" ] && [ "$PAYLOAD_LOCKED" = "0" ] || return 0
+	rescue_unofficial="$(foreign_import_kept_unofficial)"
+	[ -n "$rescue_unofficial" ] || return 0
+	rescue_embedded="$(foreign_import_embedded_version)"
+	rescue_unofficial_text="This system uses unofficial packages: $(foreign_import_describe_unofficial "$rescue_unofficial"). They are not available for OpenWrt $PAYLOAD_VERSION."
+	case "$(release_version_relation "$STORAGE_EXISTING_VERSION" "$rescue_embedded")" in
+		older|equal) ;;
+		*)
+			if [ "$ASSUME_YES" = "1" ]; then
+				warn "$rescue_unofficial_text They will be missing."
+				return 0
+			fi
+			ui_notice "Unofficial packages" "$rescue_unofficial_text This medium has them only for the older OpenWrt $rescue_embedded. They will be missing. To keep them, go back and wait for a newer release of this installer."
+			return 0
+			;;
+	esac
+	if [ "$ASSUME_YES" = "1" ]; then
+		warn "$rescue_unofficial_text Using the embedded OpenWrt $rescue_embedded instead."
+		use_embedded_payload
+		return 0
+	fi
+	menu_reset
+	menu_note "$rescue_unofficial_text"
+	menu_add "embedded" "Yes: keep them, with OpenWrt $rescue_embedded from this installer (recommended)"
+	menu_add "online" "No: install OpenWrt $PAYLOAD_VERSION without them"
+	select_from_menu "Use unofficial packages" "unofficial packages"
+	[ "$SELECTED_VALUE" = "online" ] || use_embedded_payload
 }
 
 prepare_online_payload() {
@@ -2117,6 +2202,7 @@ prepare_interactive_rescue() {
 			config_import_clear_workspace
 			return 2
 		fi
+		select_payload_for_rescue
 		INSTALL_MODE="rescue"
 		autostart_serial_marker "OWRT_INSTALLER_RESCUE_READY=$STORAGE_RESCUE_SOURCE_VERSION:$STORAGE_RESCUE_SCOPE"
 		if [ "$CONFIG_IMPORT_HAS_NETWORK" = "1" ]; then
@@ -2155,6 +2241,7 @@ prepare_requested_rescue_from_probe() {
 	ui_install_stage "Rescue configuration" \
 		"Copying the requested existing OpenWrt configuration into private RAM." "$INSTALL_LOG"
 	storage_prepare_rescue_snapshot "$RESCUE_SCOPE_REQUEST" || die "$STORAGE_ERROR"
+	select_payload_for_rescue
 	if [ "$STORAGE_RESCUE_SOURCE_VERSION" != "$PAYLOAD_VERSION" ]; then
 		warn "Rescue source OpenWrt $STORAGE_RESCUE_SOURCE_VERSION differs from target $PAYLOAD_VERSION"
 	fi
@@ -2376,6 +2463,7 @@ prepare_interactive_foreign_import() {
 				INSTALL_MODE="foreign"
 				NETWORK_SOURCE="foreign"
 				SKIP_NETWORK=1
+				select_payload_for_foreign_import
 				foreign_import_ready_notice
 				return 0
 				;;
@@ -2395,6 +2483,7 @@ prepare_interactive_foreign_import() {
 prepare_requested_foreign_import() {
 	ui_install_stage "Convert configuration" "Copying the pfSense/OPNsense configuration into RAM and converting it." "$INSTALL_LOG"
 	foreign_import_prepare_requested || die "$FOREIGN_ERROR"
+	select_payload_for_foreign_import
 	INSTALL_MODE="foreign"
 	NETWORK_SOURCE="foreign"
 	SKIP_NETWORK=1
@@ -3821,6 +3910,7 @@ run_install() {
 				else
 					select_installation_type
 				fi
+				use_online_payload
 				case "$SELECTED_INSTALL_MODE" in
 					clean)
 						config_import_clear_workspace
@@ -3916,6 +4006,8 @@ run_install() {
 		[ "$INSTALL_MODE" = "safe-upgrade" ] || prepare_requested_storage_layout
 		record_storage_selection
 	fi
+
+	PAYLOAD_LOCKED=1
 
 	if [ "$SKIP_NETWORK" != "1" ]; then
 		if [ -n "$LAN_MAC" ] || [ -n "$WAN_MAC" ]; then
@@ -4097,6 +4189,13 @@ parse_args() {
 				esac
 				shift 2
 				;;
+			--foreign-unofficial)
+				case "${2:-}" in
+					yes|no) FOREIGN_UNOFFICIAL_REQUEST="$2" ;;
+					*) die "--foreign-unofficial requires yes or no" ;;
+				esac
+				shift 2
+				;;
 			--foreign-dns)
 				case "${2:-}" in
 					unbound|dnsmasq) FOREIGN_DNS_CHOICE="$2" ;;
@@ -4248,7 +4347,7 @@ parse_args() {
 		[ ! -s "$FOREIGN_MAP_REQUEST_LIST" ] || die "--nic-map requires --import-foreign"
 		[ -z "$FOREIGN_PASSWORD_FILE_REQUEST" ] ||
 			die "--import-foreign-password-file requires --import-foreign"
-		[ -z "$FOREIGN_DHCP_CHOICE$FOREIGN_LUCI_KEA_CHOICE$FOREIGN_DNS_CHOICE" ] ||
+		[ -z "$FOREIGN_DHCP_CHOICE$FOREIGN_LUCI_KEA_CHOICE$FOREIGN_DNS_CHOICE$FOREIGN_UNOFFICIAL_REQUEST" ] ||
 			die "--foreign-dhcp, --foreign-luci-kea, and --foreign-dns require --import-foreign or --import-foreign-disk"
 		[ "$FOREIGN_ACCEPT_INFERRED" != "1" ] || die "--accept-inferred-mapping requires --import-foreign"
 	fi

@@ -36,7 +36,7 @@ export function choose(ctx) {
 	else if (o.dhcp == 'kea')
 		ctx.approx(`Kea was requested, but the source used ${LABEL[m.dhcp_source]}; dnsmasq serves DHCP.`);
 
-	ctx.luci_kea = (ctx.dhcp_backend == 'kea' && o.luci_kea !== false);
+	ctx.luci_kea = (ctx.dhcp_backend == 'kea' && o.luci_kea !== false && !ctx.declined('kea-luci'));
 	ctx.dns_backend = 'dnsmasq';
 
 	if (m.dns_source == 'unbound')

@@ -53,6 +53,8 @@ foreign_import_reset_state() {
 	FOREIGN_LUCI_KEA=""
 	FOREIGN_DNS_SOURCE=""
 	FOREIGN_DNS_BACKEND=""
+	FOREIGN_UNOFFICIAL_CHOICE="${FOREIGN_UNOFFICIAL_REQUEST:-}"
+	FOREIGN_UNOFFICIAL_NAMES=""
 }
 
 foreign_import_clear_workspace() {
@@ -191,6 +193,7 @@ foreign_import_analyze() {
 	[ -z "${FOREIGN_DHCP_CHOICE:-}" ] || set -- "$@" --dhcp "$FOREIGN_DHCP_CHOICE"
 	[ -z "${FOREIGN_LUCI_KEA_CHOICE:-}" ] || set -- "$@" --luci-kea "$FOREIGN_LUCI_KEA_CHOICE"
 	[ -z "${FOREIGN_DNS_CHOICE:-}" ] || set -- "$@" --dns "$FOREIGN_DNS_CHOICE"
+	[ -z "$FOREIGN_UNOFFICIAL_CHOICE" ] || set -- "$@" --unofficial "$FOREIGN_UNOFFICIAL_CHOICE"
 	while IFS= read -r foreign_map_line; do
 		[ -n "$foreign_map_line" ] && set -- "$@" --map "$foreign_map_line"
 	done < "$FOREIGN_WORKDIR/maps"
@@ -202,6 +205,7 @@ foreign_import_analyze() {
 	fi
 	chmod 0600 "$FOREIGN_WORKDIR/out/plan.json" 2>/dev/null || true
 	foreign_import_read_summary
+	[ "$FOREIGN_UNOFFICIAL_CHOICE" = "no" ] || FOREIGN_UNOFFICIAL_NAMES="$(foreign_import_unofficial_packages)"
 	append_install_log "INFO: Foreign import: $(foreign_import_product_label) mapping=$FOREIGN_MAPPING_LEVEL converted=$FOREIGN_CONVERTED approximated=$FOREIGN_APPROXIMATED skipped=$FOREIGN_SKIPPED unresolved=$FOREIGN_PORTS_UNRESOLVED"
 	autostart_serial_marker "OWRT_INSTALLER_FOREIGN_MAPPING=$FOREIGN_MAPPING_LEVEL:$FOREIGN_PORTS_UNRESOLVED"
 }
@@ -1065,6 +1069,51 @@ foreign_import_choose_nic() {
 	esac
 }
 
+# Unofficial packages: made or pinned by the project, without an OpenWrt feed.
+# They exist only for the release on the installer medium.
+foreign_import_unofficial_packages() {
+	awk -F'|' '$1 == "external" { printf "%s%s", sep, $2; sep = " " }' "$FOREIGN_WORKDIR/out/packages.txt" 2>/dev/null
+}
+
+foreign_import_uses_unofficial() {
+	[ -n "$(foreign_import_unofficial_packages)" ]
+}
+
+foreign_import_embedded_version() {
+	foreign_embedded="$(sed -n 's/^openwrt_version=\([A-Za-z0-9._-]*\)$/\1/p' \
+		"$FOREIGN_EMBEDDED_BUNDLE_DIR/bundle.txt" 2>/dev/null | head -n 1)"
+	printf '%s' "${foreign_embedded:-${PAYLOAD_VERSION:-}}"
+}
+
+# $1: package names; prints them with what they are for.
+foreign_import_describe_unofficial() {
+	foreign_ha="" foreign_kea="" foreign_mwan="" foreign_other=""
+	for foreign_name in $1; do
+		case "$foreign_name" in
+			luci-app-kea) foreign_kea="luci-app-kea (web pages for the Kea DHCP server)" ;;
+			ha-cluster|luci-app-ha-cluster|owsync) foreign_ha="$foreign_ha${foreign_ha:+, }$foreign_name" ;;
+			mwan3|luci-app-mwan3) foreign_mwan="$foreign_mwan${foreign_mwan:+, }$foreign_name" ;;
+			*) foreign_other="$foreign_other${foreign_other:+, }$foreign_name" ;;
+		esac
+	done
+	[ -z "$foreign_ha" ] || foreign_ha="$foreign_ha (high availability, HA)"
+	[ -z "$foreign_mwan" ] || foreign_mwan="$foreign_mwan (several uplinks)"
+	foreign_text=""
+	for foreign_name in "$foreign_kea" "$foreign_ha" "$foreign_mwan" "$foreign_other"; do
+		[ -z "$foreign_name" ] || foreign_text="$foreign_text${foreign_text:+; }$foreign_name"
+	done
+	printf '%s' "$foreign_text"
+}
+
+foreign_import_choose_unofficial() {
+	menu_reset
+	menu_add "yes" "Yes: use them, with OpenWrt $(foreign_import_embedded_version) from this installer (recommended)"
+	menu_add "no" "No: official OpenWrt packages only; what needs the others is left out"
+	menu_note "This configuration can use unofficial packages: $(foreign_import_describe_unofficial "$FOREIGN_UNOFFICIAL_NAMES"). They are made for OpenWrt $(foreign_import_embedded_version) on this medium, so that version is installed, even if a newer OpenWrt is available. Later, upgrade this router only with a newer release of this installer, not with an image from openwrt.org."
+	select_from_menu "Use unofficial packages" "unofficial packages"
+	FOREIGN_UNOFFICIAL_CHOICE="$SELECTED_VALUE"
+}
+
 foreign_import_dhcp_label() {
 	case "$FOREIGN_DHCP_BACKEND:$FOREIGN_LUCI_KEA" in
 		kea:yes) printf '%s' "Kea with luci-app-kea (as in the source)" ;;
@@ -1082,7 +1131,8 @@ foreign_import_dns_label() {
 
 foreign_import_choose_dhcp() {
 	menu_reset
-	menu_add "kea:yes" "Kea with luci-app-kea (as in the source)"
+	[ "$FOREIGN_UNOFFICIAL_CHOICE" = "no" ] ||
+		menu_add "kea:yes" "Kea with luci-app-kea (as in the source)"
 	menu_add "kea:no" "Kea without luci-app-kea"
 	menu_add "dnsmasq:" "dnsmasq (OpenWrt default; one pool per interface)"
 	menu_add "__back" "Back"
@@ -1116,6 +1166,10 @@ foreign_import_choose_dns() {
 foreign_import_review_mapping() {
 	while :; do
 		foreign_import_analyze || return 1
+		if [ -z "$FOREIGN_UNOFFICIAL_CHOICE" ] && [ -n "$FOREIGN_UNOFFICIAL_NAMES" ]; then
+			foreign_import_choose_unofficial
+			continue
+		fi
 		menu_reset
 		while IFS='|' read -r foreign_port foreign_roles foreign_ifname foreign_mac foreign_driver \
 			foreign_level foreign_carrier foreign_note; do
@@ -1137,6 +1191,16 @@ foreign_import_review_mapping() {
 		if [ "$FOREIGN_DNS_SOURCE" = "unbound" ]; then
 			menu_add "dns" "DNS server: $(foreign_import_dns_label)"
 		fi
+		# After the storage step the image is fixed: a downloaded one has no
+		# unofficial packages.
+		if [ -n "$FOREIGN_UNOFFICIAL_NAMES" ] &&
+			! { [ "${PAYLOAD_LOCKED:-0}" = "1" ] && [ "${PAYLOAD_SOURCE_ID:-}" = "downloaded-official" ]; }; then
+			if [ "$FOREIGN_UNOFFICIAL_CHOICE" = "no" ]; then
+				menu_add "unofficial" "[ ] Use unofficial packages"
+			else
+				menu_add "unofficial" "[x] Use unofficial packages: $FOREIGN_UNOFFICIAL_NAMES"
+			fi
+		fi
 		menu_add "report" "View conversion report ($FOREIGN_CONVERTED converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped)"
 		menu_add "__back" "Back"
 		if [ "$FOREIGN_PORTS_UNRESOLVED" != "0" ]; then
@@ -1154,6 +1218,7 @@ foreign_import_review_mapping() {
 			report) foreign_import_show_report ;;
 			dhcp) foreign_import_choose_dhcp ;;
 			dns) foreign_import_choose_dns ;;
+			unofficial) foreign_import_choose_unofficial ;;
 			__back) return 2 ;;
 			port:*)
 				foreign_port="${SELECTED_VALUE#port:}"
@@ -1165,7 +1230,10 @@ foreign_import_review_mapping() {
 }
 
 foreign_import_ready_notice() {
-	ui_notice "Configuration ready" "$(foreign_import_product_label) configuration from host ${FOREIGN_HOSTNAME:-unknown}: $FOREIGN_CONVERTED items converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped. It is applied on first boot; the full report is saved to /etc/owrt-installer/foreign/report.txt. USB media is no longer mounted."
+	foreign_ready_note=""
+	! foreign_import_uses_unofficial ||
+		foreign_ready_note=" OpenWrt $PAYLOAD_VERSION is installed with unofficial packages; upgrade it later only with a newer release of this installer."
+	ui_notice "Configuration ready" "$(foreign_import_product_label) configuration from host ${FOREIGN_HOSTNAME:-unknown}: $FOREIGN_CONVERTED items converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped. It is applied on first boot; the full report is saved to /etc/owrt-installer/foreign/report.txt. USB media is no longer mounted.$foreign_ready_note"
 }
 
 # Requested (non-interactive) import ---------------------------------------
@@ -1259,6 +1327,14 @@ foreign_import_summary_lines() {
 	if [ "${FOREIGN_PACKAGES_REQUIRED:-0}" -gt 0 ]; then
 		printf 'Packages for the import: %s\n' \
 			"$(awk -F'|' '$1 == "required" { printf "%s ", $2 }' "$FOREIGN_WORKDIR/out/packages.txt")"
+		foreign_summary_unofficial="$(foreign_import_unofficial_packages)"
+		if [ -n "$foreign_summary_unofficial" ]; then
+			printf 'Unofficial packages: %s (upgrade only with a newer release of this installer)\n' \
+				"$foreign_summary_unofficial"
+		elif [ "$FOREIGN_UNOFFICIAL_CHOICE" = "no" ] &&
+			[ -n "$FOREIGN_UNOFFICIAL_NAMES${FOREIGN_UNOFFICIAL_REQUEST:-}" ]; then
+			printf 'Unofficial packages: none (declined)\n'
+		fi
 		foreign_import_bundle_matches "${PAYLOAD_VERSION:-}" ||
 			printf 'WARNING: the packages are for OpenWrt %s, not %s; VPN and traffic shaping will be missing\n' \
 				"$(foreign_import_bundle_version)" "${PAYLOAD_VERSION:-unknown}"
@@ -1282,8 +1358,8 @@ foreign_import_bundle_matches() {
 # Download the bundle of another official release into RAM, before anything is
 # erased. The layout is that of the embedded bundle, so the installation code
 # is the same. apk accepts only indexes signed with the OpenWrt release key,
-# and checks every package against them. External packages come from the
-# installer medium: they have no feed and need no kernel module of their own.
+# and checks every package against them. Unofficial packages are not part of
+# it: they exist for the embedded release only.
 foreign_import_fetch_bundle() {
 	foreign_fetch_version="$1"
 	foreign_fetch_kernel="$2"
@@ -1370,12 +1446,6 @@ foreign_import_fetch_bundle() {
 		FOREIGN_ERROR="The download of the import packages failed."
 		return 1
 	fi
-	if [ -d "$FOREIGN_EMBEDDED_BUNDLE_DIR/external" ]; then
-		cp -r "$FOREIGN_EMBEDDED_BUNDLE_DIR/external" "$foreign_fetch_dest/external" || {
-			FOREIGN_ERROR="Could not copy the external packages into RAM."
-			return 1
-		}
-	fi
 	{
 		printf 'openwrt_version=%s\n' "$foreign_fetch_version"
 		sed -n '/^feature=/p; /^package=/p' "$FOREIGN_EMBEDDED_BUNDLE_DIR/bundle.txt"
@@ -1383,6 +1453,17 @@ foreign_import_fetch_bundle() {
 	rm -rf "$foreign_fetch_work"
 	FOREIGN_BUNDLE_DIR="$foreign_fetch_dest"
 	return 0
+}
+
+# Unofficial packages of the import that a rescue snapshot keeps.
+foreign_import_kept_unofficial() {
+	[ -n "$STORAGE_RESCUE_FOREIGN_DIR" ] || return 0
+	cut -d'|' -f1 "$FOREIGN_EMBEDDED_BUNDLE_DIR/external/manifest.txt" 2>/dev/null |
+		while IFS= read -r foreign_kept_name; do
+			grep -Fqx -- "$foreign_kept_name" \
+				"$STORAGE_RESCUE_FOREIGN_DIR/etc/owrt-installer/foreign/packages-installed.txt" 2>/dev/null &&
+				printf '%s ' "$foreign_kept_name"
+		done | sed 's/ $//'
 }
 
 # Safe Upgrade and rescue replace the root file system but keep an import.
@@ -1398,7 +1479,7 @@ foreign_import_reinstall_packages() {
 	cat "$foreign_again_state/packages-installed.txt" "$foreign_again_state/packages-pending.txt" 2>/dev/null |
 		LC_ALL=C sort -u | while IFS= read -r foreign_again_pkg; do
 		if awk -F'|' -v n="$foreign_again_pkg" '$1 == n { found = 1 } END { exit !found }' \
-			"$FOREIGN_BUNDLE_DIR/external/manifest.txt" 2>/dev/null; then
+			"$FOREIGN_EMBEDDED_BUNDLE_DIR/external/manifest.txt" 2>/dev/null; then
 			printf 'external|%s\n' "$foreign_again_pkg"
 		else
 			printf 'required|%s\n' "$foreign_again_pkg"

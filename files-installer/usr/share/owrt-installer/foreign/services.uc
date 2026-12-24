@@ -424,13 +424,15 @@ function emit_packages(ctx) {
 
 		if (status == 'package' && e.feature)
 			ctx.recommend(e.feature);
+		else if (status == 'installed' && e.feature && ctx.declined(e.feature))
+			status = 'declined';
 		else if (status == 'installed' && e.feature)
 			ctx.need(e.feature);
 
 		if (e.feature)
 			seen[e.feature] = true;
 
-		push(ctx.packages_report, { name, status, feature: e.feature, note: e.note });
+		push(ctx.packages_report, { name, status, feature: e.feature, note: status == 'declined' ? null : e.note });
 	}
 
 	for (let f, on in ctx.model.features) {
@@ -446,10 +448,12 @@ function emit_packages(ctx) {
 
 		if (status == 'package' && e.feature)
 			ctx.recommend(e.feature);
+		else if (status == 'installed' && e.feature && ctx.declined(e.feature))
+			status = 'declined';
 		else if (status == 'installed' && e.feature)
 			ctx.need(e.feature);
 
-		push(ctx.packages_report, { name: e.label ?? f, status, feature: e.feature, note: e.note, core: true });
+		push(ctx.packages_report, { name: e.label ?? f, status, feature: e.feature, note: status == 'declined' ? null : e.note, core: true });
 	}
 }
 
