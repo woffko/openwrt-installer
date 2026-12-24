@@ -988,6 +988,31 @@ run_disk_smoke() {
 	assert_contains "$disk_dir/interactive.out" 'DNS server: Unbound (as in the source)'
 	assert_contains "$disk_dir/interactive.out" 'Saved configuration from 2026-11-18 '
 
+	# The same entries are offered when the target already has an OpenWrt.
+	printf '%s\n' 5 > "$disk_dir/answers-existing"
+	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \
+		OWRT_FOREIGN_GRUB_FSTEST="$disk_dir/bin/grub-fstest" OWRT_FOREIGN_ZDB="$disk_dir/bin/zdb" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/sdc
+		STORAGE_EXISTING_FOUND=1
+		STORAGE_EXISTING_VERSION=25.12.7
+		STORAGE_EXISTING_TARGET=x86/64
+		STORAGE_EXISTING_ROOT_PART=/dev/sdc2
+		STORAGE_EXISTING_BOOT_PART=/dev/sdc1
+		STORAGE_EXISTING_MANAGED=0
+		STORAGE_EXISTING_MANAGED_REASON=test
+		STORAGE_EXISTING_RESCUE_AVAILABLE=1
+		scan_foreign_disks_for_menu
+		select_existing_installation_action
+		printf "selected=%s\n" "$SELECTED_INSTALL_MODE"
+		cleanup
+	' sh "$INSTALLER" "$disk_dir" < "$disk_dir/answers-existing" > "$disk_dir/existing.out" 2>&1 ||
+		{ sed -n '1,200p' "$disk_dir/existing.out" >&2; fail "Import menu for an existing OpenWrt failed"; }
+	assert_contains "$disk_dir/existing.out" 'Import pfSense on /dev/sda (host fw-lab, saved '
+	assert_contains "$disk_dir/existing.out" 'Import pfSense/OPNsense configuration from USB'
+	assert_contains "$disk_dir/existing.out" 'selected=foreign-disk:1'
+
 	# A saved configuration from the history instead of the current one.
 	printf '%s\n' 1 2 6 '' '' > "$disk_dir/answers2"
 	installer_env "$disk_dir" env OWRT_FOREIGN_TEST_DISK_PARTITIONS="$disk_dir/partitions1" \

@@ -1656,14 +1656,18 @@ scan_foreign_disks_for_menu() {
 	foreign_disk_scan || true
 }
 
+# One menu entry for every installed pfSense/OPNsense found by the scan.
+menu_add_foreign_disks() {
+	[ "$(foreign_disk_found_count)" != "0" ] || return 0
+	cut -d'|' -f1 "$FOREIGN_DISK_DIR/found" > "$FOREIGN_DISK_DIR/menu-ids"
+	while IFS= read -r foreign_menu_id; do
+		menu_add "foreign-disk:$foreign_menu_id" "Import $(foreign_disk_describe "$foreign_menu_id")"
+	done < "$FOREIGN_DISK_DIR/menu-ids"
+}
+
 select_installation_type() {
 	menu_reset
-	if [ "$(foreign_disk_found_count)" != "0" ]; then
-		cut -d'|' -f1 "$FOREIGN_DISK_DIR/found" > "$FOREIGN_DISK_DIR/menu-ids"
-		while IFS= read -r foreign_menu_id; do
-			menu_add "foreign-disk:$foreign_menu_id" "Import $(foreign_disk_describe "$foreign_menu_id")"
-		done < "$FOREIGN_DISK_DIR/menu-ids"
-	fi
+	menu_add_foreign_disks
 	menu_add "clean" "Clean installation"
 	menu_add "import" "Import OpenWrt backup from USB"
 	menu_add "foreign" "Import pfSense/OPNsense configuration from USB"
@@ -1950,6 +1954,8 @@ select_existing_installation_action() {
 	fi
 	menu_add "clean" "Clean installation without restoring configuration"
 	menu_add "import" "Import a different OpenWrt backup from USB"
+	menu_add_foreign_disks
+	menu_add "foreign" "Import pfSense/OPNsense configuration from USB"
 	menu_add "__back" "Back to target disk selection"
 	if [ "$STORAGE_EXISTING_RESCUE_AVAILABLE" = "1" ]; then
 		if [ "$STORAGE_EXISTING_MANAGED" = "1" ]; then
@@ -3745,10 +3751,10 @@ run_install() {
 				fi
 			fi
 			while :; do
+				scan_foreign_disks_for_menu
 				if [ "$STORAGE_EXISTING_FOUND" = "1" ]; then
 					select_existing_installation_action
 				else
-					scan_foreign_disks_for_menu
 					select_installation_type
 				fi
 				case "$SELECTED_INSTALL_MODE" in
