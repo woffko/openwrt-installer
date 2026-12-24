@@ -125,7 +125,8 @@ Record date: 2026-08-22.
 - Netinstall RAM-workspace no longer changes process-wide `umask`, and config-import copies only verified `etc/` contents and normalizes directory modes. QEMU post-import boot confirms accessible `0755` modes for `/` and `/etc`, imported UCI and the absence of stale installer state.
 - `scripts/common.sh` pins `umask 022` so that ImageBuilder does not create a rootfs with `0700/0600` when running from a hardened runner; added `make build-env-smoke`.
 - For the physical gate, a hidden kernel flag `owrt.hardware-test=1` is preserved: it is temporarily added via GRUB edit to the unified entry, it forcefully enables `--dry-run`, and `owrt-hardware-report` creates a limited report without network and hardware serial identifiers.
-- Physical report schema v4 integrates wired USB HID with mandatory
+- Physical report schema v4 integrates the mouse check (any connection type
+  since 2026-12-24; wired USB only before that) with mandatory
   storage/rescue checks for SATA, NVMe, standard/Safe Upgrade, restored boot and
   pre-ERASE power-cycle; old schemas remain historical only.
 - The physical report prior to freeze records SHA-256 embedded manifest, runtime

@@ -35,7 +35,7 @@ installer version requires a new physical report.
 
 ## Required Hardware
 
-- a local display, wired USB mouse, and USB keyboard;
+- a local display, a mouse with any connection, and a USB keyboard;
 - one disposable SATA SSD and one disposable NVMe disk;
 - at least two network interfaces for LAN/WAN selection;
 - enough RAM for the rescue snapshot and, after it is created, the complete
@@ -184,7 +184,7 @@ artifact_payload_sha256=<64 lowercase hex>
 artifact_identity_valid=yes
 ```
 
-The wired USB mouse, keyboard, exact-prompt cleanup, dry-run, and runtime
+The mouse, keyboard, exact-prompt cleanup, dry-run, and runtime
 cleanup gates remain mandatory. Do not include serial numbers, MAC addresses,
 public IP addresses, passwords, private configuration, or raw logs in the
 report.

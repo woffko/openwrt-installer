@@ -136,9 +136,21 @@ sed \
 "$VERIFIER" "$work_dir/no-wheel-report.txt" "$manifest" >/dev/null ||
 	fail "Physical report verifier rejected the documented no-scrollable-list exception"
 
-sed 's/^pointer_connection=usb-wired$/pointer_connection=usb-receiver/' "$report" > "$work_dir/receiver-report.txt"
-if "$VERIFIER" "$work_dir/receiver-report.txt" "$manifest" >/dev/null 2>&1; then
-	fail "Physical alpha gate verifier accepted a USB receiver report"
+for connection in usb-receiver ps2 other; do
+	sed "s/^pointer_connection=usb-wired\$/pointer_connection=$connection/" "$report" > "$work_dir/connection-report.txt"
+	assert_contains "$work_dir/connection-report.txt" "pointer_connection=$connection"
+	"$VERIFIER" "$work_dir/connection-report.txt" "$manifest" >/dev/null ||
+		fail "Physical report verifier rejected a $connection mouse"
+done
+for connection in unknown '' bluetooth; do
+	sed "s/^pointer_connection=usb-wired\$/pointer_connection=$connection/" "$report" > "$work_dir/connection-report.txt"
+	if "$VERIFIER" "$work_dir/connection-report.txt" "$manifest" >/dev/null 2>&1; then
+		fail "Physical report verifier accepted pointer connection '$connection'"
+	fi
+done
+sed '/^pointer_connection=/d' "$report" > "$work_dir/connection-report.txt"
+if "$VERIFIER" "$work_dir/connection-report.txt" "$manifest" >/dev/null 2>&1; then
+	fail "Physical report verifier accepted a report without a pointer connection"
 fi
 
 sed 's/^artifact_manifest_sha256=.*/artifact_manifest_sha256=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff/' \

@@ -65,13 +65,13 @@ not use either historical block for a current release gate.
 
 - one x86_64 machine with a local VGA/HDMI/DisplayPort console;
 - a USB keyboard;
-- a relative USB HID mouse or USB receiver;
+- any relative mouse: wired USB, USB receiver, or PS/2;
 - at least one target disk visible to the installer;
 - at least two network interfaces, physical or USB, for the complete wizard.
 
-A wired USB HID run closes only the mouse portion of the current physical
-gate. SATA/NVMe compatible layouts, standard sysupgrade, Safe Upgrade, rescue,
-and pre-ERASE power-cycle results remain separate required checks.
+A mouse run closes only the mouse portion of the current physical gate.
+SATA/NVMe compatible layouts, standard sysupgrade, Safe Upgrade, rescue, and
+pre-ERASE power-cycle results remain separate required checks.
 
 ## Procedure
 
@@ -130,18 +130,18 @@ manual_pointer_move=pass
 manual_click=pass
 manual_keyboard=pass
 manual_exact_prompt_mouse_stop=pass
-pointer_connection=usb-wired
+pointer_connection=usb-receiver
 relative_pointer_count=1
 ```
 
-`relative_pointer_count` may be greater than one. `manual_wheel=skipped` is
+`pointer_connection` names the mouse that was used: `usb-wired`,
+`usb-receiver`, `ps2`, or `other`. The connection type does not affect the
+result. `relative_pointer_count` may be greater than one. `manual_wheel=skipped` is
 acceptable only when the available lists cannot scroll; otherwise it must be
 `pass`. The report records this exception as
 `manual_wheel_skip_reason=no-scrollable-list`. Any `fail`, missing automatic
 `yes`, unknown connection type, or remaining GPM runtime file keeps the
-physical gate open. The verifier additionally requires
-`pointer_connection=usb-wired`; receiver and PS/2 reports remain useful as
-secondary-platform evidence. `physical_flow_result=pass` is emitted only when
+physical gate open. `physical_flow_result=pass` is emitted only when
 the schema 4 storage/upgrade/rescue checks also pass. Historical schema 2 and
 3 reports are intentionally rejected by the current release gate.
 

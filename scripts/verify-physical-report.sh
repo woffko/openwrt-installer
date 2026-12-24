@@ -77,7 +77,6 @@ require_value mouse_started yes
 require_value mouse_stopped yes
 require_value dry_run_complete yes
 require_value runtime_cleanup yes
-require_value pointer_connection usb-wired
 require_value manual_pointer_move pass
 require_value manual_click pass
 require_value manual_keyboard pass
@@ -90,6 +89,12 @@ require_value manual_safe_upgrade_preserves_data pass
 require_value manual_rescue_restore pass
 require_value manual_pre_erase_power_cycle_no_change pass
 require_value physical_flow_result pass
+
+pointer_connection="$(report_value pointer_connection || true)"
+case "$pointer_connection" in
+	usb-wired|usb-receiver|ps2|other) ;;
+	*) die "pointer_connection must name the tested mouse connection, found '${pointer_connection:-missing}'" ;;
+esac
 
 wheel="$(report_value manual_wheel || true)"
 wheel_reason="$(report_value manual_wheel_skip_reason || true)"
@@ -105,4 +110,5 @@ case "$pointer_count" in
 esac
 [ "$pointer_count" -ge 1 ] || die "At least one relative pointer is required"
 
-printf '[owrt-installer] Physical wired USB, SATA/NVMe compatible layout, standard/Safe Upgrade, and rescue alpha gate passed: %s\n' "$REPORT"
+printf '[owrt-installer] Physical mouse (%s), SATA/NVMe compatible layout, standard/Safe Upgrade, and rescue gate passed: %s\n' \
+	"$pointer_connection" "$REPORT"

@@ -222,10 +222,10 @@ EOF
 	"$verifier" "$metadata_rel" "$report" >/dev/null
 ) || fail "Release gate depends on the caller working directory"
 
-sed 's/^pointer_connection=usb-wired$/pointer_connection=usb-receiver/' \
-	"$report" > "$work_dir/receiver-report.txt"
-expect_rejected 'USB receiver report' \
-	"$verifier" "$metadata_rel" "$work_dir/receiver-report.txt"
+sed 's/^pointer_connection=usb-wired$/pointer_connection=unknown/' \
+	"$report" > "$work_dir/unknown-mouse-report.txt"
+expect_rejected 'report without a known mouse connection' \
+	"$verifier" "$metadata_rel" "$work_dir/unknown-mouse-report.txt"
 
 printf 'untracked runtime\n' > "$repo/files-installer/untracked-runtime"
 expect_rejected 'untracked runtime file' "$verifier" "$metadata_rel" "$report"

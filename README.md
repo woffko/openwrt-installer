@@ -688,8 +688,8 @@ F10. This forces `--dry-run` before latest-release handling and runs the real
 disk/network wizard without writing the target. A successful flow ends with an
 explicit no-changes dialog. Run `owrt-hardware-report` afterward to create a
 privacy-safe acceptance report with a machine-readable verdict.
-After preserving that report, validate the wired USB alpha gate on the build
-host with `./scripts/verify-physical-report.sh REPORT`. Follow
+Any mouse is suitable; the report records how it is connected.
+After preserving that report, validate the physical gate on the build host with `./scripts/verify-physical-report.sh REPORT`. Follow
 [PHYSICAL_X86_MOUSE_TEST.md](PHYSICAL_X86_MOUSE_TEST.md). Storage/rescue
 candidates additionally require
 [PHYSICAL_X86_STORAGE_RESCUE_TEST.md](PHYSICAL_X86_STORAGE_RESCUE_TEST.md);
@@ -973,7 +973,7 @@ from another or dirty commit. The physical report records the embedded
 manifest SHA-256, runtime commit, clean-build flag, and payload SHA-256, so it
 can be tied to the clean pre-candidate before formal freeze.
 
-After completing the documented wired USB, SATA, NVMe, and rescue test, verify
+After completing the documented mouse, SATA, NVMe, and rescue test, verify
 the report against the unchanged manifest, freeze that exact artifact, commit
 the metadata, and run the immutable gate:
 
