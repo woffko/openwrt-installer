@@ -1147,7 +1147,10 @@ for s in conf["subnet4"]:
 assert "name" not in conf["lease-database"]
 assert conf["loggers"][0]["output-options"] == [{"output": "syslog"}]
 ifc = conf["interfaces-config"]
-assert ifc["service-sockets-max-retries"] == 60 and ifc["service-sockets-retry-wait-time"] == 2000, ifc
+# A LAN cable that is plugged in long after boot must still bring DHCP up,
+# and the endless retries must not fill the log.
+assert ifc["service-sockets-max-retries"] == 2147483647 and ifc["service-sockets-retry-wait-time"] == 5000, ifc
+assert {l["name"]: l["severity"] for l in conf["loggers"]} == {"kea-dhcp4": "INFO", "kea-dhcp4.dhcpsrv": "ERROR"}
 # One socket per device: Kea listens on the router's own address, not on
 # every address (virtual IPs included) of the device.
 assert all("/" in i for i in ifc["interfaces"]), ifc

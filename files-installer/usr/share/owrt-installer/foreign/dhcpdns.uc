@@ -327,16 +327,21 @@ export function emit_kea(ctx) {
 	}
 
 	let conf = { Dhcp4: {
-		// A Kea started before its interfaces are ready may keep running
-		// without a socket; retry for up to two minutes.
+		// Kea opens no socket on an interface without a link, and OpenWrt has
+		// no hotplug event for a cable that is plugged in later. Kea has to
+		// keep trying, or DHCP would stay down until its next restart.
 		'interfaces-config': { interfaces: devices, 'dhcp-socket-type': 'raw',
-			'service-sockets-max-retries': 60, 'service-sockets-retry-wait-time': 2000 },
+			'service-sockets-max-retries': 2147483647, 'service-sockets-retry-wait-time': 5000 },
 		'control-socket': { 'socket-type': 'unix', 'socket-name': 'kea4-ctrl-socket' },
 		'lease-database': { type: 'memfile', 'lfc-interval': 3600 },
 		'valid-lifetime': lifetime ?? 7200,
 		'calculate-tee-times': true,
 		'subnet4': subnets,
-		loggers: [ { name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' } ],
+		// dhcpsrv would log a warning for every interface and retry.
+		loggers: [
+			{ name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' },
+			{ name: 'kea-dhcp4.dhcpsrv', 'output-options': [ { output: 'syslog' } ], severity: 'ERROR' },
+		],
 		'user-context': { 'owrt-installer': { generated: 'pfSense/OPNsense configuration import' } },
 	} };
 
