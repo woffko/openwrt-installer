@@ -207,6 +207,96 @@ check(redirects["dns redirect"]["src_dip"] == "!192.168.1.1", "dns redirect")
 EOF
 }
 
+# pfBlockerNG becomes adblock and banIP.
+run_blocklist_smoke() {
+	bl_dir="$1/blocklists"
+	mkdir -p "$bl_dir"
+	python3 -I - "$FIXTURES/pfsense-2.7.2-mixed-a.xml" "$bl_dir" <<'EOF'
+import base64
+import sys
+
+text = open(sys.argv[1]).read()
+
+
+def b64(s):
+    return base64.b64encode(s.encode()).decode()
+
+
+def rows(*items):
+    return "".join(f"<row><format>auto</format><state>{state}</state><url>{url}</url><header>{name}</header></row>"
+                   for name, url, state in items)
+
+
+settings = (
+    "<package><name>pfBlockerNG</name></package>"
+    "<pfblockerng><config><enable_cb>on</enable_cb></config></pfblockerng>"
+    "<pfblockerngdnsblsettings><config><pfb_dnsbl>on</pfb_dnsbl><suppression>"
+    + b64(".allowed.example # typed\r\nwww.ok.example\r\nbad;name\r\n") + "</suppression></config></pfblockerngdnsblsettings>"
+    "<pfblockerngipsettings><config><v4suppression>" + b64("192.0.2.7/32\r\n") + "</v4suppression></config></pfblockerngipsettings>"
+    "<pfblockerngdnsbl><config><aliasname>Ads</aliasname><action>unbound</action>"
+    + rows(("SB", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "Enabled"),
+           ("Yo", "https://pgl.yoyo.org/adservers/serverlist.php", "Enabled"),
+           ("Gone", "https://hosts-file.net/ad_servers.txt", "Enabled"),
+           ("Off", "https://small.oisd.nl/", "Disabled"))
+    + "<custom>" + b64("tracker.example\r\n") + "</custom></config>"
+    "<config><aliasname>Idle</aliasname><action>Disabled</action>"
+    + rows(("Army", "https://phishing.army/list.txt", "Enabled")) + "</config></pfblockerngdnsbl>"
+    "<pfblockernglistsv4><config><aliasname>PRI1</aliasname><action>Deny_Outbound</action>"
+    + rows(("Drop", "https://www.spamhaus.org/drop/drop.txt", "Enabled"),
+           ("Talos", "https://talosintelligence.com/documents/ip-blacklist", "Enabled")) + "</config>"
+    "<config><aliasname>In</aliasname><action>Deny_Inbound</action>"
+    + rows(("Cins", "https://cinsarmy.com/list/ci-badguys.txt", "Enabled")) + "</config></pfblockernglistsv4>")
+alias = ("<alias><name>pfB_PRI1_v4</name><type>urltable</type>"
+         "<url>https://127.0.0.1:443/pfblockerng/pfblockerng.php?pfb=pfB_PRI1_v4</url></alias>")
+rule = ("<rule><type>reject</type><interface>lan</interface><ipprotocol>inet</ipprotocol><descr>pfB_PRI1_v4 auto rule</descr>"
+        "<source><any></any></source><destination><address>pfB_PRI1_v4</address></destination></rule>")
+text = text.replace("</aliases>", alias + "</aliases>", 1).replace("<filter>", "<filter>" + rule, 1)
+# A backup without package settings.
+open(sys.argv[2] + "/plain.xml", "w").write(text)
+if "<installedpackages>" in text:
+    text = text.replace("<installedpackages>", "<installedpackages>" + settings, 1)
+else:
+    text = text.replace("</pfsense>", "<installedpackages>" + settings + "</installedpackages></pfsense>", 1)
+open(sys.argv[2] + "/full.xml", "w").write(text)
+EOF
+	for bl_case in full plain; do
+		convert analyze --config "$bl_dir/$bl_case.xml" --inventory "$1/inventory.txt" --out "$bl_dir/$bl_case" ||
+			fail "Block list conversion failed ($bl_case)"
+		assert_contains "$bl_dir/$bl_case/packages.txt" 'required|banip'
+		assert_contains "$bl_dir/$bl_case/summary.txt" 'blocks_lost=0'
+		assert_contains "$bl_dir/$bl_case/report.txt" '1 rule(s) of pfBlockerNG are replaced by banIP.'
+	done
+	assert_contains "$bl_dir/full/packages.txt" 'required|adblock'
+	assert_contains "$bl_dir/full/report.txt" 'adblock has no feed for the DNS list(s) Gone.'
+	assert_contains "$bl_dir/full/report.txt" 'banIP has no feed for the address list(s) Talos.'
+	assert_contains "$bl_dir/full/report.txt" 'pfBlockerNG: settings converted'
+	assert_contains "$bl_dir/plain/report.txt" 'the configuration does not say which lists were used'
+	python3 -I - "$bl_dir/full/plan.json" "$bl_dir/plain/plan.json" <<'EOF' || fail "Block lists were converted wrongly"
+import json
+import sys
+
+
+def load(path):
+    ops = json.load(open(path))["ops"]
+    conf = {o["config"]: o["values"] for o in ops if o["config"] in ("adblock", "banip")}
+    return conf, {o["path"]: o["content"] for o in ops if o["config"] == "file"}
+
+
+conf, files = load(sys.argv[1])
+assert conf["adblock"]["adb_enabled"] == "1" and conf["adblock"]["adb_feed"] == ["stevenblack", "yoyo"], conf
+assert conf["adblock"]["adb_stb_feed"] == ["hosts"], conf
+ban = conf["banip"]
+assert ban["ban_feed"] == ["cinsscore", "spamhaus"] and ban["ban_feedin"] == ["cinsscore"], ban
+assert ban["ban_feedout"] == ["spamhaus"] and "ban_feedinout" not in ban, ban
+assert ban["ban_autodetect"] == "0" and len(ban["ban_ifv4"]) == len(ban["ban_dev"]) > 0, ban
+assert files["/etc/adblock/adblock.allowlist"] == "allowed.example\nwww.ok.example\n", files
+assert files["/etc/adblock/adblock.blocklist"] == "tracker.example\n", files
+assert files["/etc/banip/banip.allowlist"] == "192.0.2.7/32\n", files
+conf, files = load(sys.argv[2])
+assert "adblock" not in conf and "feodo" in conf["banip"]["ban_feed"], conf
+EOF
+}
+
 run_convert_smoke() {
 	conv_dir="$1/convert"
 	mkdir -p "$conv_dir"
@@ -253,6 +343,7 @@ run_convert_smoke() {
 	assert_contains "$conv_dir/duplicate/mapping.txt" '|unresolved|'
 
 	run_negated_rule_smoke "$conv_dir"
+	run_blocklist_smoke "$conv_dir"
 
 	# Hostile device names and PPPoE credentials are skipped, not passed through.
 	sed -e 's#<if>vtnet0</if>#<if>vtnet0;reboot</if>#' \

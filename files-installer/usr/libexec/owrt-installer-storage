@@ -1108,7 +1108,9 @@ storage_collect_foreign_files() {
 			printf 'etc/owrt-installer/foreign/%s\n' "$storage_foreign_name"
 		done
 		printf '%s\n' etc/kea/kea-dhcp4.conf etc/unbound/unbound_srv.conf \
-			etc/avahi/avahi-daemon.conf etc/hotplug.d/iface/90-owrt-foreign-kea
+			etc/avahi/avahi-daemon.conf etc/hotplug.d/iface/90-owrt-foreign-kea \
+			etc/adblock/adblock.allowlist etc/adblock/adblock.blocklist \
+			etc/banip/banip.allowlist etc/banip/banip.blocklist
 		if [ -d "$storage_foreign_base/etc/openvpn" ]; then
 			(cd "$storage_foreign_base" && find etc/openvpn -xdev -type f -print)
 		fi

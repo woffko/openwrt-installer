@@ -19,6 +19,7 @@ import * as mwan from './mwan.uc';
 import * as ipsec from './ipsec.uc';
 import * as shaper from './shaper.uc';
 import * as svc from './svc.uc';
+import * as blocklists from './blocklists.uc';
 
 const LAGG_POLICY = {
 	failover: 'active-backup', lacp: '802.3ad', loadbalance: 'balance-xor',
@@ -853,6 +854,7 @@ export function translate(model, mapping, opts) {
 	ipsec.emit(ctx);
 	services.emit(ctx);
 	svc.emit(ctx);
+	blocklists.emit(ctx);
 	fw.emit(ctx);
 
 	if (ctx.model.certificate_authorities)

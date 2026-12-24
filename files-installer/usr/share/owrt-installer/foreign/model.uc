@@ -14,6 +14,7 @@ import * as services from './services.uc';
 import * as ipsec from './ipsec.uc';
 import * as shaper from './shaper.uc';
 import * as svc from './svc.uc';
+import * as blocklists from './blocklists.uc';
 
 
 function add_skip(model, section, count, note) {
@@ -697,6 +698,7 @@ export function build(root) {
 	ipsec.read(root, model);
 	shaper.read(root, model);
 	svc.read(root, model);
+	blocklists.read(root, model);
 	read_skipped(root, model);
 
 	return model;

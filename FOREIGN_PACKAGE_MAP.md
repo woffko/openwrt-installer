@@ -25,7 +25,7 @@ Status values:
 
 Only the packages needed by converted settings, or by a feature with
 packages installed, are installed. The installer
-image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`, `ha`, `ha-kea`.
+image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`, `adblock`, `banip`, `ha`, `ha-kea`.
 The bundle consists of the official signed feed indexes and package files of
 the embedded OpenWrt release (`scripts/build-foreign-bundle.sh`), so apk
 verifies them with the OpenWrt release key of the installed system.
@@ -113,8 +113,8 @@ Features that both products configure without an add-on package.
 | `nut` | package recommended | `nut-server`, `luci-app-nut` |  |
 | `Open-VM-Tools` | package recommended | `open-vm-tools` |  |
 | `openvpn-client-export` | no equivalent |  | Export client profiles before migrating. |
-| `pfBlockerNG` | package recommended | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Lists are not converted; configure banIP and adblock. |
-| `pfBlockerNG-devel` | package recommended | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Lists are not converted; configure banIP and adblock. |
+| `pfBlockerNG` | settings converted | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Block lists become adblock (DNS) and banIP (addresses) feeds, with the user's own entries; lists without a feed and blocking by country are reported. |
+| `pfBlockerNG-devel` | settings converted | `banip`, `luci-app-banip`, `adblock`, `luci-app-adblock` | Block lists become adblock (DNS) and banIP (addresses) feeds, with the user's own entries; lists without a feed and blocking by country are reported. |
 | `pimd` | package recommended | `pimbd` |  |
 | `RRD_Summary` | package recommended | `luci-app-statistics` |  |
 | `Service_Watchdog` | built in |  | procd restarts services; see also watchcat. |

@@ -30,7 +30,7 @@ import { cursor } from 'uci';
 const PLACEHOLDER = /\$\{port:([A-Za-z0-9_.]+)\}/g;
 const IGNORED = /^(lo|br-|docker|veth|tun|tap|wg|ppp|ifb|gre|erspan|ip6tnl|sit|bond)/;
 const CONFIGS = [ 'network', 'dhcp', 'firewall', 'system', 'ddns', 'upnpd', 'openvpn', 'dropbear', 'rpcd', 'kea', 'unbound',
-	'mwan3', 'ipsec', 'sqm', 'snmpd', 'lldpd', 'etherwake' ];
+	'mwan3', 'ipsec', 'sqm', 'snmpd', 'lldpd', 'etherwake', 'adblock', 'banip' ];
 const FILE_PATHS = [
 	/^\/etc\/openvpn\/(server|client)[0-9]+\/(ca\.crt|server\.crt|server\.key|client\.crt|client\.key|tls\.key|auth\.txt)$/,
 	/^\/etc\/dropbear\/authorized_keys$/,
@@ -38,6 +38,8 @@ const FILE_PATHS = [
 	/^\/etc\/unbound\/unbound_srv\.conf$/,
 	/^\/etc\/avahi\/avahi-daemon\.conf$/,
 	/^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-kea$/,
+	/^\/etc\/adblock\/adblock\.(allowlist|blocklist)$/,
+	/^\/etc\/banip\/banip\.(allowlist|blocklist)$/,
 ];
 // Services that a plan may enable or disable.
 const SERVICES = [ 'dnsmasq', 'odhcpd', 'kea', 'unbound', 'swanctl' ];

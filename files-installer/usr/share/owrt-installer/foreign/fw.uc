@@ -439,6 +439,10 @@ function emit_rule(ctx, r, index) {
 	if (r.associated_nat)
 		return 'associated';
 
+	// pfBlockerNG writes these rules itself; banIP takes their place.
+	if (blocks && ctx.ip_blocklists && (match(r.source.address ?? '', /^pfB_/) || match(r.destination.address ?? '', /^pfB_/)))
+		return 'blocklist';
+
 	if (r.floating && !r.quick)
 		return skip_rule('non-quick floating rules are not converted');
 
@@ -626,7 +630,7 @@ function emit_ipsets(ctx) {
 			continue;
 
 		if (!(a.type == 'host' || a.type == 'network' || a.type == 'networkgroup')) {
-			if (a.type != 'port')
+			if (a.type != 'port' && !(ctx.ip_blocklists && match(name, /^pfB_/)))
 				ctx.skip(`Alias ${name} (${a.type}): dynamic alias types are not converted.`);
 
 			continue;
@@ -1016,7 +1020,7 @@ export function emit(ctx) {
 
 	emit_ipsets(ctx);
 
-	let counts = { converted: 0, skipped: 0, associated: 0 };
+	let counts = { converted: 0, skipped: 0, associated: 0, blocklist: 0 };
 
 	ctx.lost_blocks = 0;
 
@@ -1025,6 +1029,9 @@ export function emit(ctx) {
 
 	if (ctx.lost_blocks)
 		ctx.skip(`${ctx.lost_blocks} rule(s) that block traffic could not be converted: that traffic may pass now. Check them in the firewall settings before the router is used.`);
+
+	if (counts.blocklist)
+		ctx.conv(`${counts.blocklist} rule(s) of pfBlockerNG are replaced by banIP.`);
 
 	if (counts.associated)
 		ctx.conv(`${counts.associated} filter rule(s) generated for port forwards are covered by the fw4 redirects.`);

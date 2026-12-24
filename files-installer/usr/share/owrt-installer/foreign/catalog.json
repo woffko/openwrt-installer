@@ -38,7 +38,9 @@
 		"kea": { "packages": [ "kea-dhcp4", "kea-dhcp6", "kea-uci", "kea-lfc" ] },
 		"kea-luci": { "packages": [], "external": [ "luci-app-kea" ], "note": "LuCI pages for Kea; installed when the user keeps the default choice." },
 		"unbound": { "packages": [ "unbound-daemon", "unbound-control", "luci-app-unbound" ] },
-		"blocklists": { "packages": [ "banip", "luci-app-banip", "adblock", "luci-app-adblock" ] },
+		"adblock": { "packages": [ "adblock", "luci-app-adblock" ], "note": "DNS block lists; works with Unbound and dnsmasq." },
+		"banip": { "packages": [ "banip", "luci-app-banip" ], "note": "Address block lists in an nftables table of their own." },
+		"blocklists": { "packages": [ "banip", "luci-app-banip", "adblock", "luci-app-adblock" ], "parts": [ "adblock", "banip" ] },
 		"ids": { "packages": [ "snort3" ] },
 		"proxy": { "packages": [ "squid", "luci-app-squid" ] },
 		"tailscale": { "packages": [ "tailscale", "luci-app-tailscale-community" ] },
@@ -93,7 +95,7 @@
 		"microcode": { "packages": [ "amd64-microcode", "intel-microcode" ] },
 		"dmidecode": { "packages": [ "dmidecode" ] }
 	},
-	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns", "ha", "ha-kea" ],
+	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns", "adblock", "banip", "ha", "ha-kea" ],
 	"external": {
 		"mwan3": {
 			"repo": "dl12345/mwan3", "tag": "openwrt-25.12-beta",
@@ -229,8 +231,8 @@
 		"ntopng": { "status": "package", "feature": "bandwidth-per-host", "note": "ntopng is not packaged; nlbwmon provides per-host accounting." },
 		"nut": { "status": "package", "feature": "nut" },
 		"openvpn-client-export": { "status": "none", "note": "Export client profiles before migrating." },
-		"pfBlockerNG": { "status": "package", "feature": "blocklists", "note": "Lists are not converted; configure banIP and adblock." },
-		"pfBlockerNG-devel": { "status": "package", "feature": "blocklists", "note": "Lists are not converted; configure banIP and adblock." },
+		"pfBlockerNG": { "status": "converted", "feature": "blocklists", "note": "Block lists become adblock (DNS) and banIP (addresses) feeds, with the user's own entries; lists without a feed and blocking by country are reported." },
+		"pfBlockerNG-devel": { "status": "converted", "feature": "blocklists", "note": "Block lists become adblock (DNS) and banIP (addresses) feeds, with the user's own entries; lists without a feed and blocking by country are reported." },
 		"pimd": { "status": "package", "feature": "pimd" },
 		"siproxd": { "status": "package", "feature": "siproxd" },
 		"snmptt": { "status": "none" },

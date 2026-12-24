@@ -55,7 +55,7 @@ names do not need to match names used by the live installer.
 | --- | --- |
 | Target system | OpenWrt `25.12.7` x86/64 (kernel `6.12.122`), ext4, BIOS and UEFI, LuCI with HTTPS, and the installer's `sysupgrade` guard |
 | Live installer | the wizard, storage and rescue tools, the pfSense/OPNsense converter, and read-only UFS and ZFS readers |
-| Offline package bundle | 222 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
+| Offline package bundle | 239 packages (21 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
 
 Unofficial packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
 `3.7_beta2-r3` (dl12345, with the patches in `packages/external-patches/`),
@@ -351,6 +351,11 @@ Converted on first boot:
 - WireGuard, OpenVPN (TLS mode), Dynamic DNS, UPnP/NAT-PMP, SNMP, LLDP,
   Wake-on-LAN entries, remote syslog, the NTP server, and mDNS reflection
   (Avahi);
+- pfBlockerNG as adblock (DNS block lists, with Unbound or dnsmasq) and banIP
+  (address block lists on every uplink), both from the official feeds: lists
+  that these packages know, the block directions, and the user's own allowed
+  and blocked entries. The router downloads the lists itself. A pfSense backup
+  without package settings gets the default lists;
 - SSH: administrator SSH keys are added to root; other administrator and
   shell users are created with their SSH keys and a LuCI login.
 
@@ -414,8 +419,9 @@ schedules, IPv6 gateway groups, mobile IPsec clients, certificate and EAP
 authentication, route-based IPsec, shaper queues and per-host limiters,
 dynamic alias types (URL tables, GeoIP, host names), and the settings of
 recommended packages, among them certificates outside of OpenVPN and the custom
-options of Unbound. A rule that uses a dynamic alias, such as the block lists
-of pfBlockerNG, is left out as well. **The traffic that such a rule blocked may
+options of Unbound; from pfBlockerNG the lists without a feed in adblock or
+banIP and blocking by country. A rule that uses a dynamic alias is left out as
+well, except for the rules of pfBlockerNG, which banIP replaces. **The traffic that such a rule blocked may
 pass on OpenWrt:** the installer shows the number of these rules, and the report
 names each of them. Every converted, approximated, and skipped item is
 listed in the review and saved to `/etc/owrt-installer/foreign/report.txt`

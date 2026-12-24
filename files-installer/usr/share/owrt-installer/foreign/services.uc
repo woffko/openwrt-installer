@@ -419,7 +419,8 @@ function emit_packages(ctx) {
 		let status = e.status;
 
 		// A converted package whose settings produced nothing is only installed if needed.
-		if (status == 'converted' && e.feature && !ctx.needed[e.feature])
+		if (status == 'converted' && e.feature && !ctx.needed[e.feature] &&
+		    !length(filter(cat.features?.[e.feature]?.parts ?? [], (f) => ctx.needed[f])))
 			status = 'unused';
 
 		if (status == 'package' && e.feature)
@@ -443,7 +444,8 @@ function emit_packages(ctx) {
 
 		let status = e.status;
 
-		if (status == 'converted' && e.feature && !ctx.needed[e.feature])
+		if (status == 'converted' && e.feature && !ctx.needed[e.feature] &&
+		    !length(filter(cat.features?.[e.feature]?.parts ?? [], (f) => ctx.needed[f])))
 			status = 'unused';
 
 		if (status == 'package' && e.feature)

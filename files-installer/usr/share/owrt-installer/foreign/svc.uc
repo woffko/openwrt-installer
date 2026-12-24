@@ -118,14 +118,14 @@ export function read(root, model) {
 	model.svc = s;
 }
 
-function device_of(ctx, k) {
+export function device_of(ctx, k) {
 	let i = ctx.ifs[k];
 
 	if (!i || ctx.is_child(k))
 		return null;
 
 	return (i.values.proto == 'pppoe') ? `pppoe-${k}` : i.values.device;
-}
+};
 
 function converted_keys(ctx, list, label) {
 	let out = [];
