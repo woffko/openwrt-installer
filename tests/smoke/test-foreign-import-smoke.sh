@@ -143,10 +143,12 @@ rules = "".join([
     rule("not firewall", "pass", net, "<network>(self)</network><not></not>"),
     rule("not one", "pass", net, "<address>192.0.2.9</address><not></not>"),
     rule("spoofed", "block", net + "<not></not>", "<any></any>"),
+    rule("digit", "pass", net, "<address>1c_server</address>"),
     rule("feed", "block", "<any></any>", "<address>FEED</address>"),
     rule("feed off", "block", "<any></any>", "<address>FEED</address>", extra="<disabled></disabled>"),
 ])
 aliases = ("<alias><name>PRIVATE</name><type>network</type><address>10.0.0.0/8 192.168.0.0/16</address></alias>"
+           "<alias><name>1c_server</name><type>host</type><address>192.0.2.20</address></alias>"
            "<alias><name>FEED</name><type>urltable</type><url>https://example.com/feed</url></alias>")
 forward = ("<rule><source><any></any></source><destination><address>10.10.10.9</address></destination>"
            "<ipprotocol>inet</ipprotocol><protocol>any</protocol><target>192.168.1.50</target>"
@@ -198,6 +200,10 @@ fwd, inp = parts("not firewall")
 check(len(fwd) == 1 and not inp, "not firewall: forwarding only")
 fwd, inp = parts("not one")
 check(len(fwd) == len(inp) == 1 and inp[0]["dest_ip"] == ["!192.0.2.9"], "not one: input")
+fwd, inp = parts("digit")
+check(fwd and fwd[0].get("ipset") == "a_1c_server dest", "alias name with a leading digit")
+sets = [o["values"] for o in ops if o.get("type") == "ipset"]
+check(any(s["name"] == "a_1c_server" and s["entry"] == ["192.0.2.20"] for s in sets), "set name")
 fwd, inp = parts("spoofed")
 check(fwd and inp and all(r["src_ip"] == ["!10.10.10.0/24"] and r["target"] == "DROP" for r in fwd + inp), "spoofed")
 whole = redirects["whole address"]

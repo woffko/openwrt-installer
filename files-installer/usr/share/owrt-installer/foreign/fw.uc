@@ -21,6 +21,9 @@ import {
 
 // Reading ----------------------------------------------------------------
 
+// Aliases may start with a digit, but not consist of digits only.
+const ALIAS_NAME = /^[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*$/;
+
 function endpoint(n) {
 	if (!n)
 		return { any: true };
@@ -43,7 +46,7 @@ function mvc_endpoint(net, port, not) {
 	if (net == 'any')
 		return { any: true, port: nonempty(port), not: not == '1' };
 
-	if (is_ipv4(net) || is_ipv6(net) || is_cidr4(net) || is_cidr6(net) || match(net, /^[A-Za-z_][A-Za-z0-9_]*$/) && !match(net, /^(wan|lan|opt[0-9]+)(ip)?$/) && net != '(self)')
+	if (is_ipv4(net) || is_ipv6(net) || is_cidr4(net) || is_cidr6(net) || match(net, ALIAS_NAME) && !match(net, /^(wan|lan|opt[0-9]+)(ip)?$/) && net != '(self)')
 		return { address: net, port: nonempty(port), not: not == '1' };
 
 	return { network: net, port: nonempty(port), not: not == '1' };
@@ -53,7 +56,7 @@ function read_aliases(root, model) {
 	for (let a in all(root, 'aliases/alias')) {
 		let name = txt(a, 'name');
 
-		if (!match(name ?? '', /^[A-Za-z_][A-Za-z0-9_]{0,31}$/))
+		if (!match(name ?? '', ALIAS_NAME) || length(name) > 32)
 			continue;
 
 		model.aliases[name] = {
@@ -65,7 +68,7 @@ function read_aliases(root, model) {
 	for (let a in all(root, 'OPNsense/Firewall/Alias/aliases/alias')) {
 		let name = txt(a, 'name');
 
-		if (!match(name ?? '', /^[A-Za-z_][A-Za-z0-9_]{0,31}$/))
+		if (!match(name ?? '', ALIAS_NAME) || length(name) > 32)
 			continue;
 
 		model.aliases[name] = {
@@ -392,7 +395,7 @@ function resolve(ctx, e, is_dest, family) {
 		let router = filter(router_addrs(ctx), (r) => length(filter(list, (x) => x == r ||
 			(is_cidr4(x) && in_subnet(r, split(x, '/')[0], split(x, '/')[1])))) > 0);
 
-		return { ok: true, ips: list, ipset: ctx.ipsets[addr] ? addr : null, router };
+		return { ok: true, ips: list, ipset: ctx.ipsets[addr], router };
 	}
 
 	return { ok: false, reason: `address "${addr}" is not supported` };
@@ -647,8 +650,11 @@ function emit_ipsets(ctx) {
 		let v6 = filter(entries, (e) => is_ipv6(e) || is_cidr6(e));
 
 		if (length(v4) && !length(v6)) {
-			ctx.op('firewall', 'add', 'ipset', { name, comment: san_name(a.descr), family: 'ipv4', match: [ 'net' ], entry: v4 });
-			ctx.ipsets[name] = true;
+			// nftables set names must not start with a digit.
+			let set = match(name, /^[0-9]/) ? `a_${name}` : name;
+
+			ctx.op('firewall', 'add', 'ipset', { name: set, comment: san_name(a.descr), family: 'ipv4', match: [ 'net' ], entry: v4 });
+			ctx.ipsets[name] = set;
 			ctx.conv(`Alias ${name} -> fw4 ipset (${length(v4)} entries).`);
 		}
 		else {
