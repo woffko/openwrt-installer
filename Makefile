@@ -1,6 +1,6 @@
 SHELLCHECK ?= $(if $(wildcard build/host-tools/usr/bin/shellcheck),build/host-tools/usr/bin/shellcheck,shellcheck)
 
-.PHONY: all download target installer iso iso-host-tools mouse-packages foreign-readers clean test smoke build-env-smoke release-base-smoke ui-smoke console-broker-smoke custom-build-smoke config-import-smoke foreign-import-smoke ucode-host storage-rescue-smoke storage-profile-smoke storage-qemu-smoke storage-device-qemu-smoke safe-upgrade-qemu-smoke standard-upgrade-qemu-smoke rescue-qemu-smoke config-import-qemu-smoke custom-build-qemu-smoke serial-qemu-smoke graphics-qemu-smoke local-mouse-smoke hardware-report-smoke online-install-smoke online-install-qemu-smoke local-disk-boot-smoke usb-boot-smoke mouse-qemu-smoke install-flow-smoke iso-smoke vga-smoke install-smoke freeze-candidate release-gate release-gate-smoke shellcheck syntax-check
+.PHONY: all download target installer iso iso-host-tools mouse-packages foreign-readers clean test smoke build-env-smoke release-base-smoke ui-smoke console-broker-smoke custom-build-smoke config-import-smoke foreign-import-smoke ucode-host storage-rescue-smoke storage-profile-smoke package-restore-smoke storage-qemu-smoke storage-device-qemu-smoke safe-upgrade-qemu-smoke standard-upgrade-qemu-smoke rescue-qemu-smoke config-import-qemu-smoke custom-build-qemu-smoke serial-qemu-smoke graphics-qemu-smoke local-mouse-smoke hardware-report-smoke online-install-smoke online-install-qemu-smoke local-disk-boot-smoke usb-boot-smoke mouse-qemu-smoke install-flow-smoke iso-smoke vga-smoke install-smoke freeze-candidate release-gate release-gate-smoke shellcheck syntax-check
 
 all: target installer
 
@@ -41,6 +41,7 @@ smoke:
 	$(MAKE) foreign-import-smoke
 	$(MAKE) storage-rescue-smoke
 	$(MAKE) storage-profile-smoke
+	$(MAKE) package-restore-smoke
 	$(MAKE) local-mouse-smoke
 	$(MAKE) hardware-report-smoke
 	$(MAKE) online-install-smoke
@@ -76,6 +77,9 @@ storage-rescue-smoke:
 
 storage-profile-smoke:
 	./tests/smoke/test-storage-profile-smoke.sh
+
+package-restore-smoke:
+	./tests/smoke/test-package-restore-smoke.sh
 
 storage-qemu-smoke:
 	./scripts/test-qemu-iso-smoke.sh storage
@@ -164,6 +168,8 @@ shellcheck:
 		files-target/etc/owrt-installer/sysupgrade-wrapper \
 		files-target/etc/owrt-installer/install-upgrade-guard \
 		files-target/etc/init.d/owrt-installer-guard \
+		files-target/etc/init.d/owrt-installer-packages \
+		files-target/usr/libexec/owrt-installer-restore-packages \
 		tests/smoke/*.sh
 
 syntax-check:

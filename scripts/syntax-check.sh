@@ -21,7 +21,9 @@ for script in \
 	"$project_dir"/files-target/etc/owrt-installer/upgrade-guard \
 	"$project_dir"/files-target/etc/owrt-installer/sysupgrade-wrapper \
 	"$project_dir"/files-target/etc/owrt-installer/install-upgrade-guard \
-	"$project_dir"/files-target/etc/init.d/owrt-installer-guard
+	"$project_dir"/files-target/etc/init.d/owrt-installer-guard \
+	"$project_dir"/files-target/etc/init.d/owrt-installer-packages \
+	"$project_dir"/files-target/usr/libexec/owrt-installer-restore-packages
 do
 	sh -n "$script"
 done

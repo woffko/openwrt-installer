@@ -1,0 +1,123 @@
+#!/bin/sh
+# Install the packages of an imported pfSense/OPNsense configuration again.
+#
+# An upgrade replaces the root file system: the imported settings stay, but the
+# packages that the import added are gone. This image carries them as an offline
+# bundle for its own release and kernel. The first boot of a new image installs
+# what is missing and restarts once, so that DHCP, DNS, and VPNs work again.
+#
+# Usage: owrt-installer-restore-packages [--check]
+#   --check   exit 0 if this boot has to install packages; used at boot
+#   (none)    install every missing package of the import now
+
+set -u
+
+STATE_DIR="${OWRT_RESTORE_STATE_DIR:-/etc/owrt-installer/foreign}"
+BUNDLE_DIR="${OWRT_RESTORE_BUNDLE_DIR:-/usr/share/owrt-installer/foreign-packages}"
+# Not under /etc: the marker belongs to this image and must not survive an upgrade.
+MARKER="${OWRT_RESTORE_MARKER:-/usr/share/owrt-installer/import-packages-checked}"
+APK="${OWRT_RESTORE_APK:-apk}"
+REBOOT="${OWRT_RESTORE_REBOOT:-reboot}"
+CONSOLE="${OWRT_RESTORE_CONSOLE:-/dev/console}"
+
+LIST="$STATE_DIR/packages-installed.txt"
+PENDING="$STATE_DIR/packages-pending.txt"
+LOG="$STATE_DIR/packages-restore.log"
+MANIFEST="$BUNDLE_DIR/external/manifest.txt"
+
+say() {
+	logger -t owrt-packages "$*" 2>/dev/null
+	printf 'owrt-packages: %s\n' "$*" > "$CONSOLE" 2>/dev/null
+}
+
+valid_name() {
+	case "$1" in
+		""|-*|*[!A-Za-z0-9._+-]*) return 1 ;;
+	esac
+}
+
+missing_packages() {
+	while read -r name; do
+		valid_name "$name" || continue
+		"$APK" info -e "$name" >/dev/null 2>&1 < /dev/null || printf '%s\n' "$name"
+	done < "$LIST"
+}
+
+mark_done() {
+	touch "$MARKER" 2>/dev/null && sync && [ -e "$MARKER" ]
+}
+
+[ -s "$LIST" ] || exit 1
+if [ "${1:-}" = "--check" ]; then
+	[ ! -e "$MARKER" ] || exit 1
+	[ -n "$(missing_packages)" ] && [ -s "$BUNDLE_DIR/bundle.txt" ] && exit 0
+	mark_done
+	exit 1
+fi
+
+missing="$(missing_packages)"
+[ -n "$missing" ] || { mark_done; exit 0; }
+[ -s "$BUNDLE_DIR/bundle.txt" ] || {
+	say "this image has no package bundle; install by hand: $(printf '%s' "$missing" | tr '\n' ' ')"
+	exit 1
+}
+
+say "installing the packages of the imported configuration; the router restarts afterwards"
+: > "$LOG"
+chmod 0600 "$LOG"
+
+apk_add() {
+	apk_packages="$1"
+	shift
+	# shellcheck disable=SC2086 # Validated names or checked file paths.
+	"$APK" --repositories-file /dev/null --network=no --cache=no "$@" \
+		add $apk_packages >> "$LOG" 2>&1 < /dev/null
+}
+
+official=""
+external=""
+for name in $missing; do
+	entry="$(awk -F'|' -v n="$name" '$1 == n { print $2 "|" $3; exit }' "$MANIFEST" 2>/dev/null)"
+	if [ -z "$entry" ]; then
+		official="$official $name"
+		continue
+	fi
+	file="${entry%%|*}"
+	case "$file" in
+		""|-*|*[!A-Za-z0-9._+-]*) continue ;;
+	esac
+	if [ "$(sha256sum "$BUNDLE_DIR/external/$file" 2>/dev/null | awk '{ print $1 }')" = "${entry#*|}" ]; then
+		external="$external $BUNDLE_DIR/external/$file"
+	else
+		printf 'checksum mismatch: %s\n' "$file" >> "$LOG"
+	fi
+done
+
+set --
+for index in "$BUNDLE_DIR"/*/packages.adb; do
+	[ -s "$index" ] && set -- "$@" --repository "$index"
+done
+
+# One unavailable package fails the whole transaction; retry singly.
+if [ -n "$official" ] && ! apk_add "$official" "$@"; then
+	for name in $official; do
+		apk_add "$name" "$@"
+	done
+fi
+if [ -n "$external" ] && ! apk_add "$external" --allow-untrusted; then
+	for file in $external; do
+		apk_add "$file" --allow-untrusted
+	done
+fi
+
+left="$(missing_packages)"
+for name in $left; do
+	grep -Fqx "$name" "$PENDING" 2>/dev/null || printf '%s\n' "$name" >> "$PENDING"
+done
+[ -z "$left" ] || say "not installed: $(printf '%s' "$left" | tr '\n' ' '); see $LOG"
+
+# Without the marker the next boot would try again; never restart in that case.
+mark_done || { say "could not record the result; restart the router by hand"; exit 1; }
+[ "$left" != "$missing" ] || exit 1
+say "packages installed; restarting"
+"$REBOOT"

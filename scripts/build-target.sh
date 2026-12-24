@@ -17,12 +17,24 @@ packages="$(resolve_packages target \
 	"$PROJECT_DIR/profiles/packages-target.txt" \
 	"$PROJECT_DIR/profiles/optional-packages.txt")"
 
+# An upgrade to this image has to bring back the packages of an import without a
+# network, so the image carries the same offline bundle as the installer.
+"$PROJECT_DIR/scripts/build-external-packages.sh"
+"$PROJECT_DIR/scripts/build-foreign-bundle.sh"
+overlay="$BUILD_DIR/target-overlay"
+rm -rf "$overlay"
+mkdir -p "$overlay"
+cp -a "$PROJECT_DIR/files-target/." "$overlay/"
+mkdir -p "$overlay/usr/share/owrt-installer"
+cp -a "$PROJECT_DIR/files-installer/usr/share/owrt-installer/foreign-packages" \
+	"$overlay/usr/share/owrt-installer/foreign-packages"
+
 log "Building installed target image"
 clean_imagebuilder_output
 make -C "$IMAGEBUILDER_DIR" image \
 	PROFILE="$PROFILE" \
 	PACKAGES="$packages" \
-	FILES="$PROJECT_DIR/files-target" \
+	FILES="$overlay" \
 	ROOTFS_PARTSIZE="${TARGET_ROOTFS_PARTSIZE:-256}"
 
 artifact="$(find_imagebuilder_artifact)"
