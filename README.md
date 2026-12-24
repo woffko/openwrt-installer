@@ -21,13 +21,28 @@ Current prerelease: [v1.0-beta.3](https://github.com/woffko/openwrt-installer/re
 
 | Test status of v1.0-beta.3 | |
 | --- | --- |
-| Installation on a physical x86 machine | done by the project owner; the exact build and hardware are not recorded |
-| pfSense or OPNsense import on a physical machine | **not tested**, only in virtual machines |
-| Upgrades, rescue, and power cycle on a physical machine | **not tested**, only in virtual machines |
+| Installation on a physical x86 machine | passed on one machine with a SATA SSD |
+| `sysupgrade`, Safe Upgrade, rescue, and power-off before the erase on that machine | passed; Safe Upgrade on the same SSD only |
+| pfSense import on that machine | installed with the right ports; DHCP (Kea) did not start, see below |
+| OPNsense import on a physical machine, NVMe disks, traffic over real cables | **not tested**, only in virtual machines |
 | Automated QEMU matrix | passed |
 
 There is no schema 4 hardware report for this build, so it is not a bare-metal
-storage certification.
+storage certification. The single steps are listed in the
+[partial run on 2026-12-24](PHYSICAL_X86_STORAGE_RESCUE_TEST.md#partial-run-on-2026-12-24).
+
+Problems found in v1.0-beta.3 after its release. They are fixed on `main`, but
+not in a published build yet:
+
+- **The hybrid ISO does not start the installer when it is written directly to a
+  USB drive.** It works as a virtual CD. For a USB drive, write
+  `openwrt-x86-64-installer.img.gz` instead, but only if no disk of the machine
+  has OpenWrt 25.12.7 from this installer: that system would start instead.
+- **After an import with Kea, DHCP can stay down after a boot**, for example when
+  the WAN has no link, or when the LAN cable or switch comes up more than two
+  minutes after the router. `/etc/init.d/kea restart` starts it.
+- The menu does not offer the pfSense/OPNsense import when the target disk
+  already has OpenWrt.
 
 This is an MVP. It supports one LAN interface, one WAN interface, DHCP on LAN,
 DHCP/DHCPv6 clients on WAN, firewall forwarding from LAN to WAN, NAT, SSH, and
@@ -263,9 +278,10 @@ Use `--config-import-policy full` only for a trusted complete backup. Use
 ### Import pfSense or OPNsense configuration
 
 The installer converts a pfSense or OPNsense configuration to OpenWrt and
-applies it on first boot. This has been tested only in virtual machines, not
-yet on a physical one: keep the old firewall's disk or a full backup until the
-new system works. There are two sources:
+applies it on first boot. It has been tested in virtual machines, and with one
+pfSense disk on a physical machine without network traffic: keep the old
+firewall's disk or a full backup until the new system works. There are two
+sources:
 
 - **The old firewall's own disk.** When OpenWrt replaces pfSense or OPNsense
   on the same machine, the installer finds the installed firewall on the
@@ -346,7 +362,8 @@ overrides and DNS over TLS as forward zones), or dnsmasq if chosen. With Kea
 and Unbound together, dnsmasq is disabled. Names of DHCP clients reach DNS
 only where the source registered them. Kea listens on the router's own
 address of each interface, so that the virtual IPs on that interface do not
-make it answer a request more than once.
+make it answer a request more than once. An interface without a link is tried
+again every five seconds, so DHCP starts when its cable is plugged in.
 
 Passwords of user accounts are never imported. The root password and every
 imported user's password must be set after first boot (LuCI or `passwd`).
@@ -678,9 +695,9 @@ failed its VMware cursor test and has been replaced by the kernel multiplexer.
 The replacement path passed the automated QEMU USB, PS/2, absolute-tablet,
 crash, cleanup, and fallback matrix, its VMware cursor test on 2026-08-14, and
 a real-machine mouse check for `v1.0-alpha.10`. The mode remains experimental.
-`v1.0-beta.3` is published for broader VM and hardware evaluation. The project
-owner has tested the installation on a physical machine, but the schema 4
-physical SATA/NVMe storage and recovery acceptance remains pending.
+`v1.0-beta.3` is published for broader VM and hardware evaluation. Its SATA
+storage and recovery steps passed on one physical machine, but the schema 4
+acceptance with NVMe and a mouse remains pending.
 
 For bare-metal validation, highlight **OpenWrt x86 Installer**, press `e`, and
 append `owrt.hardware-test=1` to its `linux` line before booting with Ctrl+X or

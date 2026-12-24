@@ -96,10 +96,16 @@ Record date: 2026-08-22.
 - Last published release: `v1.0-beta.3` (2026-12-24), with OpenWrt 25.12.7 and
   the pfSense/OPNsense import. Notes: `docs/releases/v1.0-beta.3.md`.
 - Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.3`.
-- Physical status: the owner has tested the installation, and only that, on a
-  physical x86 machine; the exact build and hardware are not recorded. The pfSense/OPNsense import, upgrades, rescue, and
-  power cycle have not been tested on hardware, and the physical schema 4 gate
-  is not closed yet.
+- Physical status: on 2026-12-24 the SATA steps of the schema 4 procedure and a
+  pfSense import ran on an ASRock Rack E3C226D2I; see the partial run in
+  `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`. NVMe, the mouse check, the OPNsense
+  import, and traffic over cables are missing, so the physical schema 4 gate is
+  not closed.
+- Fixed on `main` after `v1.0-beta.3`, not released: booting the hybrid ISO from
+  a USB drive, equal partition GUIDs of the raw installer image and the target,
+  the pfSense/OPNsense import for a disk with OpenWrt, and Kea after a boot
+  without a link. These change runtime paths, so the candidate metadata of
+  `v1.0-beta.3` no longer matches `main`.
 - Current local checksums are always read from `output/sha256sums.txt`;
   they are not pinned in tracked documentation until an immutable candidate freeze.
 - The `v1.0-alpha.9` candidate and its metadata are preserved as historical and are not

@@ -5,10 +5,11 @@ profiles, installer-managed data partitions, the persistent sysupgrade guard,
 Hellforge Safe Upgrade, or existing-install rescue. QEMU evidence does not
 replace this procedure.
 
-Status on 2026-12-24: this procedure has not been completed. The owner has
-tested the installation on a physical x86 machine, but the upgrade, rescue, and
-power-cycle steps and the schema 4 report are missing. The candidate metadata of
-`v1.0-beta.3` was frozen for the prerelease before this test.
+Status on 2026-12-24: this procedure has not been completed. Its SATA steps were
+run on one machine (see [Partial run on 2026-12-24](#partial-run-on-2026-12-24)),
+but there was no NVMe disk, the mouse was not checked, and no schema 4 report
+exists. The candidate metadata of `v1.0-beta.3` was frozen for the prerelease
+before this test.
 
 ## Safety And Candidate Identity
 
@@ -58,7 +59,9 @@ Use sector values from `fdisk -l` or
 
 ## 2. SATA Compatible Install
 
-1. Boot the normal installer and select only the disposable SATA SSD.
+1. Boot the normal installer and select only the disposable SATA SSD. When a
+   disk already has an installed OpenWrt, the ISO menu starts that system after
+   10 seconds; select **OpenWrt x86 Installer** first.
 2. Choose a clean installation and **OpenWrt-compatible (recommended)**.
 3. Confirm review shows unchanged payload partitions 1/2, one ext4 data
    partition, and an unallocated SSD reserve.
@@ -188,3 +191,39 @@ The mouse, keyboard, exact-prompt cleanup, dry-run, and runtime
 cleanup gates remain mandatory. Do not include serial numbers, MAC addresses,
 public IP addresses, passwords, private configuration, or raw logs in the
 report.
+
+## Partial run on 2026-12-24
+
+This run is evidence for single steps. It is not a pass of this procedure and
+does not satisfy the release gate.
+
+- Machine: ASRock Rack E3C226D2I, Xeon E3-1285L v4, 16 GiB, UEFI, one SATA SSD
+  (Samsung 870 EVO 250 GB). Network ports: two onboard Intel ports (`igb`)
+  and, from the Safe Upgrade on, two Realtek RTL8125 ports (`r8169`).
+- Media: attached through the board's remote console as a virtual CD or USB
+  disk. No network cable was connected, so no traffic was tested.
+- The firmware started the SSD first. The ISO was started from the GRUB prompt
+  of the SSD.
+
+| Step | ISO | Result |
+| --- | --- | --- |
+| Clean compatible installation, boot from the SSD | `v1.0-beta.3` | passed: 80/20 layout, `/mnt/data` by UUID, guard, firewall |
+| `sysupgrade -T`; `-p` and `-n` refused | `v1.0-beta.3` | passed |
+| Two standard `sysupgrade` cycles | `v1.0-beta.3` | passed: new root, same partition table, data, settings, and host keys |
+| Two network cards added | `v1.0-beta.3` | the onboard ports kept their names; LAN and WAN did not move |
+| Safe Upgrade, `config-only` | `v1.0-beta.3` | passed, but on the same SSD and not on a second disk |
+| Power off on the review screen, before `ERASE` | `v1.0-beta.3` | passed: nothing on the disk changed |
+| Rescue and reinstall, `config-only`, network kept | `v1.0-beta.3` | passed |
+| pfSense import from its disk (ZFS, pfSense 2.7.2) | `v1.0-beta.3` | installed; ports matched exactly by MAC address, 58 items converted, 7 approximated, 1 skipped, no package pending; Kea did not run after boot (fixed later) |
+| Installer started from the ISO as a USB disk | build of `99e42d7` | passed; `v1.0-beta.3` fails here |
+| pfSense import onto a disk that has OpenWrt | build of `99e42d7` | passed; Kea, Unbound, strongSwan, OpenVPN, SNMP, LLDP, and UPnP run |
+| Standard `sysupgrade` of the imported system | build of `99e42d7` | passed: settings, import report, and data kept; the added packages are gone, as documented |
+| Installer started from the raw image as a USB disk beside an installed system | build of `0f814b5` | passed |
+| pfSense import again, all fixes included | build of `0f814b5` | passed: Kea still runs and waits for a link four minutes after boot, no log flood, nothing pending |
+
+The pfSense disk was made in a virtual machine whose ports had the MAC addresses
+of this machine, and was attached as a virtual USB disk. It is not the disk of a
+firewall that ran on this hardware.
+
+Missing for a complete run: an NVMe disk, the mouse check with
+`owrt.hardware-test=1`, Safe Upgrade on the second disk, and the report itself.

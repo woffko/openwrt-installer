@@ -979,6 +979,8 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
   v1.0-beta.3 ISO: in six consecutive boots kea-dhcp4 held its packet
   sockets and `kea-dhcp4 -t` accepted the file; the LAN client got
   `192.168.1.100` from the pool and the reservation `192.168.1.50`.
+  Superseded on 2026-12-24, see the hardware status below: the retries no
+  longer end.
 - Finding from run B (first attempt): OpenWrt's BusyBox `tr` has no
   character classes (`[:upper:]`, `[:blank:]` are taken literally), which
   broke the configuration history listing on UFS and would have broken the
@@ -1156,13 +1158,27 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
 - Published as the prerelease `v1.0-beta.3` at the owner's decision, with
   candidate metadata frozen for the ISO of `51b7c49` (`make smoke`, `make
   iso-smoke`, `make storage-device-qemu-smoke`, and checksums passed).
-- Hardware: the owner has tested the installation on a physical x86 machine
-  without importing a pfSense or OPNsense configuration. The exact build and
-  hardware are not recorded.
-- Not tested on hardware: reading the configuration from the disk of a real
-  firewall, the port mapping with real network cards, the converted services,
-  upgrades, rescue, and power cycle. No schema 4 report exists, so `make
-  release-gate` has not been run and is not claimed.
+- Hardware (ASRock Rack E3C226D2I, no network cables): a pfSense 2.7.2 disk
+  with ZFS, made in a VM with the MAC addresses of the machine, was found and
+  read over USB. Both `igb` ports were matched exactly by MAC address beside two
+  other network cards. All packages were installed from the ISO, and the fw4
+  check passed. A later standard `sysupgrade` kept the settings and the import
+  report. The full list is in `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`.
+- Finding, Kea does not start: Kea starts before netifd has created the VLAN
+  and ends about five seconds later. The hotplug script looked for the process
+  at each `ifup` event and still found it. In the VMs a late WAN lease brought
+  one more event. The script now watches Kea until it keeps running.
+- Finding, no DHCP after a late link: Kea opens no socket on an interface
+  without a link and gave up after 60 tries in two minutes. OpenWrt has no
+  hotplug event for a new link. The config now retries every five seconds
+  without an end, and `kea-dhcp4.dhcpsrv` logs errors only. In a VM with the LAN
+  link off for 200 s after boot, both sockets were open 20 s after the link came
+  back; with one of two interfaces without a link, the other one served leases.
+- Finding, menu: a target disk with OpenWrt had no pfSense/OPNsense entries. It
+  has them now.
+- Not tested on hardware: the disk of a firewall that ran on the same machine,
+  an OPNsense disk, and traffic through the converted services. No schema 4
+  report exists, so `make release-gate` has not been run and is not claimed.
 
 **3.9 CARP and high availability (optional, 4-6 days)**
 

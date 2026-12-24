@@ -7,9 +7,9 @@ profiles, data partitions, fail-closed upgrade guard, and Hellforge Safe Upgrade
 has been merged into `v1.0-beta.1` and passed the available fast/QEMU gates. The beta is published for
 VM and cautious hardware evaluation with an explicit warning: the physical SATA/NVMe
 schema 4 gate is not yet completed and bare-metal storage acceptance is not claimed.
-The same applies to `v1.0-beta.3` (2026-12-24): the owner has tested the
-installation on a physical x86 machine, but upgrades, rescue, and power cycle were not part of that
-test and there is no schema 4 report.
+The same applies to `v1.0-beta.3` (2026-12-24): installation, two standard upgrades, Safe Upgrade
+on the same SSD, rescue, and a power-off before the erase passed on one physical machine with a
+SATA SSD, but there was no NVMe disk and there is no schema 4 report.
 
 Base version of the storage iteration: published prerelease `v1.0-alpha.10`.
 

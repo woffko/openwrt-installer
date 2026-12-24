@@ -22,8 +22,8 @@
 ## Current Artifacts
 
 - Current published prerelease: `v1.0-beta.3` (runtime commit `51b7c49`, metadata `release/v1.0-beta.3-candidate.env`). The previous one is `v1.0-beta.1`.
-- Current published release runtime: `v1.0-beta.3`, with embedded OpenWrt 25.12.7, the pfSense/OPNsense import with its offline package bundle, guarded `CUSTOM_BUILD`, corrected branding, negotiated GRUB graphics modes, and single-owner VGA/serial console arbitration. It is VM/QEMU validated, and the owner has tested the installation (only that) on a physical x86 machine; the exact build and hardware are not recorded.
-- Not tested on hardware: the pfSense/OPNsense import, sysupgrade, Safe Upgrade, rescue, and power cycle. The physical schema 4 gate (SATA/NVMe compatible layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, pre-ERASE power cycle) remains pending and must not be represented as passed. The candidate was frozen before that report; keep `output/` unchanged if the gate is still to be run for beta.3.
+- Current published release runtime: `v1.0-beta.3`, with embedded OpenWrt 25.12.7, the pfSense/OPNsense import with its offline package bundle, guarded `CUSTOM_BUILD`, corrected branding, negotiated GRUB graphics modes, and single-owner VGA/serial console arbitration. It is VM/QEMU validated, and its SATA steps and a pfSense import ran on one physical machine on 2026-12-24 (partial run in `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`).
+- Missing on hardware: NVMe, the mouse check, Safe Upgrade on a second disk, the OPNsense import, and traffic over cables. The physical schema 4 gate (SATA/NVMe compatible layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, pre-ERASE power cycle) remains pending and must not be represented as passed. `main` has runtime fixes after the frozen candidate of beta.3, so the gate can only be run for a new candidate.
 - Current hybrid ISO: `output/openwrt-x86-64-installer-hybrid.iso`.
 - Read the current ISO checksum from `output/sha256sums.txt`; verify the published GitHub asset digest separately after upload.
 - Historical `v1.0-alpha.9` candidate metadata remains under `release/`; do not move it.
