@@ -225,5 +225,10 @@ The pfSense disk was made in a virtual machine whose ports had the MAC addresses
 of this machine, and was attached as a virtual USB disk. It is not the disk of a
 firewall that ran on this hardware.
 
+After three imports that disk differed from its source in 3 of 67108864
+sectors, all in the backup GPT at its end; the partitions were identical. The
+last write came 18 seconds after the reboot command, so most likely the firmware
+rewrote the table and not the installer.
+
 Missing for a complete run: an NVMe disk, the mouse check with
 `owrt.hardware-test=1`, Safe Upgrade on the second disk, and the report itself.
