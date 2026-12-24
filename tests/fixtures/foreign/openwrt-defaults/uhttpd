@@ -1,0 +1,14 @@
+config uhttpd main
+	list listen_http	0.0.0.0:80
+	list listen_http	[::]:80
+	list listen_https	0.0.0.0:443
+	list listen_https	[::]:443
+	option redirect_https	0
+	option home		/www
+	option cert		/etc/uhttpd.crt
+	option key		/etc/uhttpd.key
+	option cgi_prefix	/cgi-bin
+
+config cert defaults
+	option days		397
+	option key_type		ec

@@ -516,6 +516,29 @@ for case, tls in (("default", 10443), ("declined", 10443), ("moved", 8883)):
     check(not http and https == [f"0.0.0.0:{tls}", f"[::]:{tls}"] and lock == f"22 {tls}", (case, http, https, lock))
 check(not any(o["config"] == "haproxy-advanced" for o in ops("declined")), "declined")
 EOF
+
+	# The other settings of the web server, such as its certificate, stay.
+	for ha_case in default moved; do
+		ha_root="$ha_dir/$ha_case-root"
+		mkdir -p "$ha_root/etc/config" "$ha_dir/$ha_case-save" "$ha_dir/$ha_case-state"
+		cp "$FIXTURES/openwrt-defaults/"* "$ha_root/etc/config/"
+		cp "$ha_dir/$ha_case/plan.json" "$ha_dir/$ha_case-state/"
+		# shellcheck disable=SC2046 # One MAC per field.
+		write_sysfs "$ha_dir/$ha_case-sys" $(cut -d'|' -f2 "$FIXTURES/openwrt-25.12.5-mixed-a-sysfs-nics.txt")
+		"$UCODE" -S -- "$FOREIGN_DIR/apply.uc" "$ha_dir/$ha_case-state/plan.json" --confdir "$ha_root/etc/config" \
+			--savedir "$ha_dir/$ha_case-save" --sysfs "$ha_dir/$ha_case-sys" --root "$ha_root" \
+			> "$ha_dir/$ha_case.out" 2>&1 || fail "The HAProxy plan could not be applied"
+		uci_show "$ha_root/etc/config" uhttpd > "$ha_dir/$ha_case-uhttpd.out"
+		assert_contains "$ha_dir/$ha_case-uhttpd.out" "uhttpd.main.cert='/etc/uhttpd.crt'"
+		assert_contains "$ha_dir/$ha_case-uhttpd.out" "uhttpd.main.home='/www'"
+		assert_contains "$ha_dir/$ha_case-uhttpd.out" "uhttpd.defaults=cert"
+		assert_not_contains "$ha_dir/$ha_case-uhttpd.out" "uhttpd.main.listen_http="
+		[ "$(stat -c %a "$ha_root/etc/haproxy-advanced/certs/web_cert.pem")" = 600 ] ||
+			fail "The HAProxy certificate must be readable by root only"
+		assert_contains "$ha_root/etc/sysupgrade.conf" /etc/haproxy-advanced/certs
+	done
+	assert_contains "$ha_dir/default-uhttpd.out" "uhttpd.main.listen_https='0.0.0.0:10443' '[::]:10443'"
+	assert_contains "$ha_dir/moved-uhttpd.out" "uhttpd.main.listen_https='0.0.0.0:8883' '[::]:8883'"
 }
 
 run_convert_smoke() {

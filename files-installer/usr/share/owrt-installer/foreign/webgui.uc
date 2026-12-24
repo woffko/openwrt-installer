@@ -41,7 +41,7 @@ export function emit(ctx) {
 
 	let listen = (p) => p ? [ `0.0.0.0:${p}`, `[::]:${p}` ] : [];
 
-	ctx.op('uhttpd', 'section', 'main', 'uhttpd', {
+	ctx.op('uhttpd', 'first', 'uhttpd', {
 		listen_http: listen(g.http_only ? main : redirect),
 		listen_https: listen(g.http_only ? null : main),
 		redirect_https: g.http_only ? '0' : '1',
