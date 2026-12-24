@@ -14,7 +14,8 @@
 #   external/*.apk           project-built or pinned packages from outside
 #                            the official feeds (scripts/build-external-packages.sh)
 #   external/manifest.txt    name|file|sha256|official dependencies
-#   bundle.txt               "openwrt_version=..." and "feature=..." lines
+#   bundle.txt               "openwrt_version=...", "feature=...", and
+#                            "package=..." lines
 
 set -eu
 
@@ -219,6 +220,10 @@ fi
 	printf 'openwrt_version=%s\n' "$OPENWRT_VERSION"
 	for feature in $features; do
 		printf 'feature=%s\n' "$feature"
+	done
+	# The wizard downloads the same packages when it installs a newer release.
+	for pkg in $packages; do
+		printf 'package=%s\n' "$pkg"
 	done
 } > "$dest/bundle.txt"
 

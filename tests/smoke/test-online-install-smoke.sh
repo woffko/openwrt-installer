@@ -55,6 +55,117 @@ run_netinstall_umask_smoke() {
 	assert_contains "$case_output" "workdir_mode=700"
 }
 
+# A newer official release needs import packages of its own kernel. They are
+# downloaded with the image, before the disk is touched.
+run_netinstall_import_packages_smoke() {
+	case_dir="$1/import-packages"
+	mkdir -p "$case_dir/bin" "$case_dir/embedded/external" "$case_dir/keys"
+	printf '%s\n' 'openwrt_version=25.12.7' 'feature=kea' 'package=kea-dhcp4' 'package=kmod-wireguard' \
+		> "$case_dir/embedded/bundle.txt"
+	printf 'external\n' > "$case_dir/embedded/external/mwan3-1.apk"
+	printf '{ "linux_kernel": "fixture" }\n' > "$case_dir/profiles.json"
+	cat > "$case_dir/bin/jsonfilter" <<'EOF'
+#!/bin/sh
+case "$4" in
+	*version) echo 6.12.130 ;;
+	*release) echo 1 ;;
+	*vermagic) echo abc123 ;;
+esac
+EOF
+	cat > "$case_dir/bin/apk" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_DIR/apk-calls"
+case " $* " in *" fetch "*) ;; *) exit 0 ;; esac
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = "--repository" ]; then
+		dir="${2%/packages.adb}"
+		case "$dir" in
+			*_base) echo "$dir/$FAKE_FILE" ;;
+			*kmods*) echo "$dir/kmod-wireguard-6.12.130-r1.apk" ;;
+		esac
+	fi
+	shift
+done
+EOF
+	cat > "$case_dir/bin/curl" <<'EOF'
+#!/bin/sh
+out="" conf="" url=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--output) out="$2"; shift ;;
+		--config) conf="$2"; shift ;;
+		https://*) url="$1" ;;
+	esac
+	shift
+done
+[ -z "$conf" ] || {
+	[ "$FAKE_FAIL" = "0" ] || exit 22
+	cat "$conf" >> "$FAKE_DIR/downloads"
+	sed -n 's/^output = "\(.*\)"$/\1/p' "$conf" | while read -r f; do echo package > "$f"; done
+	exit 0
+}
+printf '%s\n' "$url" >> "$FAKE_DIR/downloads"
+case "$url" in
+	*/profiles.json) cp "$FAKE_DIR/profiles.json" "$out" ;;
+	*) echo index > "$out" ;;
+esac
+EOF
+	chmod 0755 "$case_dir/bin/"*
+	good_sum="$(sha256sum "$case_dir/profiles.json" | awk '{ print $1 }')"
+
+	# fetch_case NAME VERSION CHECKSUM CURL-FAILS PACKAGE-FILE
+	fetch_case() {
+		: > "$case_dir/downloads"
+		: > "$case_dir/apk-calls"
+		printf '%s *profiles.json\n' "$3" > "$case_dir/sums"
+		PATH="$case_dir/bin:$PATH" FAKE_DIR="$case_dir" FAKE_FAIL="$4" FAKE_FILE="$5" \
+		OWRT_INSTALL_TEST_SOURCE_ONLY=1 UI_LIB="$UI_LIB" OWRT_UI_MODE=line TERM=dumb TMPDIR="$case_dir" \
+		OWRT_FOREIGN_BUNDLE_DIR="$case_dir/embedded" OWRT_FOREIGN_APK_KEYS="$case_dir/keys" \
+		OWRT_NETINSTALL_TEST_MODE=1 OWRT_NETINSTALL_TEST_MEM_AVAILABLE=1073741824 sh -eu -c '
+			. "$1"
+			INSTALL_LOG="$2/install.log"
+			ui_install_stage() { :; }
+			init_netinstall_workdir
+			PAYLOAD_VERSION="$3"
+			netinstall_base_url="https://downloads.openwrt.org/releases/$3/targets/x86/64"
+			netinstall_sums="$2/sums"
+			if fetch_online_import_packages; then
+				printf "result=ok version=%s files=%s\n" "$(foreign_import_bundle_version)" \
+					"$(cd "$FOREIGN_BUNDLE_DIR" && find . -name "*.apk" | LC_ALL=C sort | tr "\n" " ")"
+			else
+				printf "result=failed version=%s error=%s\n" "$(foreign_import_bundle_version)" "$FOREIGN_ERROR"
+			fi
+			reset_to_embedded_payload
+			printf "embedded=%s\n" "$(foreign_import_bundle_version)"
+			cleanup
+		' sh "$INSTALLER" "$case_dir" "$2" > "$case_dir/$1.out" 2>&1 || {
+			cat "$case_dir/$1.out" >&2
+			fail "import package case $1 failed"
+		}
+		assert_contains "$case_dir/$1.out" "embedded=25.12.7"
+	}
+
+	fetch_case newer 25.12.8 "$good_sum" 0 kea-dhcp4-3.0.2-r1.apk
+	assert_contains "$case_dir/newer.out" "result=ok version=25.12.8 files=./external/mwan3-1.apk ./packages_x86_64_base/kea-dhcp4-3.0.2-r1.apk ./targets_x86_64_kmods_6.12.130-1-abc123/kmod-wireguard-6.12.130-r1.apk"
+	assert_contains "$case_dir/downloads" 'url = "https://downloads.openwrt.org/releases/25.12.8/targets/x86/64/kmods/6.12.130-1-abc123/kmod-wireguard-6.12.130-r1.apk"'
+	assert_contains "$case_dir/apk-calls" "--keys-dir $case_dir/keys"
+	assert_contains "$case_dir/apk-calls" "fetch --recursive --url --simulate kea-dhcp4 kmod-wireguard"
+	assert_not_contains "$case_dir/apk-calls" "--allow-untrusted"
+
+	fetch_case same 25.12.7 "$good_sum" 0 kea-dhcp4-3.0.2-r1.apk
+	assert_contains "$case_dir/same.out" "result=ok version=25.12.7"
+	[ ! -s "$case_dir/downloads" ] || fail "the embedded release needs no download"
+
+	fetch_case tampered 25.12.8 0000 0 kea-dhcp4-3.0.2-r1.apk
+	assert_contains "$case_dir/tampered.out" "result=failed version=25.12.7 error=The release description does not match the signed manifest."
+
+	fetch_case offline 25.12.8 "$good_sum" 1 kea-dhcp4-3.0.2-r1.apk
+	assert_contains "$case_dir/offline.out" "result=failed version=25.12.7 error=The download of the import packages failed."
+
+	fetch_case badname 25.12.8 "$good_sum" 0 'x".apk'
+	assert_contains "$case_dir/badname.out" "result=failed version=25.12.7 error=The package index names an unexpected file."
+}
+
 run_netinstall_pppoe_smoke() {
 	case_dir="$1"
 	case_output="$case_dir/netinstall-pppoe.out"
@@ -152,13 +263,31 @@ run_auto_dhcp_smoke() {
 			}
 			restore_netinstall_network() { trace="${trace}${trace:+,}restore"; }
 			ui_notice() { :; }
+			autostart_serial_marker() { :; }
+			fetch_online_import_packages() { trace="${trace}${trace:+,}packages"; }
 			prepare_online_payload
 			printf "trace=%s attempted=%s\n" "$trace" "$NETINSTALL_AUTO_DHCP_ATTEMPTED"
+
+			# Without the packages the user can return to the embedded image.
+			trace=""
+			fetch_online_import_packages() {
+				trace="${trace}${trace:+,}packages"
+				FOREIGN_ERROR="forced failure."
+				return 1
+			}
+			select_from_menu() {
+				trace="${trace}${trace:+,}menu"
+				case "$trace" in *menu*menu*) SELECTED_VALUE=embedded ;; *) SELECTED_VALUE=retry ;; esac
+			}
+			PAYLOAD_SOURCE_ID=downloaded-official
+			prepare_online_payload
+			printf "fallback=%s source=%s\n" "$trace" "$PAYLOAD_SOURCE_ID"
 			cleanup
 		' sh "$INSTALLER" "$case_dir" > "$prepare_output" 2>&1 ||
 		fail "online payload automatic DHCP bootstrap smoke failed"
 
-	assert_contains "$prepare_output" "trace=auto,acquire,restore attempted=1"
+	assert_contains "$prepare_output" "trace=auto,acquire,packages,restore attempted=1"
+	assert_contains "$prepare_output" "fallback=auto,acquire,packages,menu,packages,menu,restore source=embedded"
 }
 
 run_latest_check_case() {
@@ -395,6 +524,7 @@ write_fake_curl "$fake_bin/curl"
 write_fake_usign "$fake_bin/usign"
 write_fake_fdisk "$fake_bin/fdisk"
 run_netinstall_umask_smoke "$work_dir"
+run_netinstall_import_packages_smoke "$work_dir"
 run_netinstall_pppoe_smoke "$work_dir"
 run_auto_dhcp_smoke "$work_dir"
 run_latest_check_smoke "$work_dir"

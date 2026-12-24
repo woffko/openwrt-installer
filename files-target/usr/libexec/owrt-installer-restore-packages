@@ -36,18 +36,25 @@ valid_name() {
 	esac
 }
 
+# Packages that could not be installed before are wanted too: the bundle of
+# another image may have them.
+wanted_packages() {
+	cat "$LIST" "$PENDING" 2>/dev/null | sort -u | while read -r name; do
+		valid_name "$name" && printf '%s\n' "$name"
+	done
+}
+
 missing_packages() {
-	while read -r name; do
-		valid_name "$name" || continue
+	wanted_packages | while read -r name; do
 		"$APK" info -e "$name" >/dev/null 2>&1 < /dev/null || printf '%s\n' "$name"
-	done < "$LIST"
+	done
 }
 
 mark_done() {
 	touch "$MARKER" 2>/dev/null && sync && [ -e "$MARKER" ]
 }
 
-[ -s "$LIST" ] || exit 1
+[ -s "$LIST" ] || [ -s "$PENDING" ] || exit 1
 if [ "${1:-}" = "--check" ]; then
 	[ ! -e "$MARKER" ] || exit 1
 	[ -n "$(missing_packages)" ] && [ -s "$BUNDLE_DIR/bundle.txt" ] && exit 0
@@ -111,14 +118,19 @@ if [ -n "$external" ] && ! apk_add "$external" --allow-untrusted; then
 fi
 
 left="$(missing_packages)"
-# Packages that an earlier attempt could not install stay listed until they are.
-[ -f "$PENDING" ] || : > "$PENDING"
-still_pending="$(while read -r name; do
-	valid_name "$name" || continue
-	"$APK" info -e "$name" >/dev/null 2>&1 < /dev/null || printf '%s\n' "$name"
-done < "$PENDING")"
-printf '%s\n' "$still_pending" "$left" | sed '/^$/d' | sort -u > "$PENDING"
-chmod 0600 "$PENDING"
+wanted="$(wanted_packages)"
+: > "$PENDING.new"
+: > "$LIST.new"
+chmod 0600 "$PENDING.new" "$LIST.new"
+for name in $wanted; do
+	if printf '%s\n' "$left" | grep -Fqx -- "$name"; then
+		printf '%s\n' "$name" >> "$PENDING.new"
+	else
+		printf '%s\n' "$name" >> "$LIST.new"
+	fi
+done
+mv "$PENDING.new" "$PENDING"
+mv "$LIST.new" "$LIST"
 [ -z "$left" ] || say "not installed: $(printf '%s' "$left" | tr '\n' ' '); see $LOG"
 
 # Without the marker the next boot would try again; never restart in that case.

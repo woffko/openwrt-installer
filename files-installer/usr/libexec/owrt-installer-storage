@@ -1168,7 +1168,7 @@ storage_apply_foreign_files() {
 		append_line_once /etc/hotplug.d/iface/90-owrt-foreign-kea \
 			"$storage_foreign_target/etc/sysupgrade.conf"
 	fi
-	log "Kept the files of the earlier pfSense/OPNsense import; its packages are installed at the first boot"
+	log "Kept the files of the earlier pfSense/OPNsense import"
 }
 
 storage_prepare_rescue_snapshot() {

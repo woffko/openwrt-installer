@@ -14,7 +14,9 @@ FOREIGN_MAX_BYTES="${OWRT_FOREIGN_MAX_BYTES:-33554432}"
 FOREIGN_RAM_RESERVE_BYTES="${OWRT_FOREIGN_RAM_RESERVE_BYTES:-67108864}"
 FOREIGN_IDENTIFY_SECONDS="${OWRT_FOREIGN_IDENTIFY_SECONDS:-30}"
 FOREIGN_BUNDLE_DIR="${OWRT_FOREIGN_BUNDLE_DIR:-/usr/share/owrt-installer/foreign-packages}"
+FOREIGN_EMBEDDED_BUNDLE_DIR="$FOREIGN_BUNDLE_DIR"
 FOREIGN_APK="${OWRT_FOREIGN_APK:-apk}"
+FOREIGN_APK_KEYS="${OWRT_FOREIGN_APK_KEYS:-/etc/apk/keys}"
 FOREIGN_OPENSSL="${OWRT_FOREIGN_OPENSSL:-openssl}"
 FOREIGN_MAX_PBKDF2_ITER="${OWRT_FOREIGN_MAX_PBKDF2_ITER:-5000000}"
 FOREIGN_PASSWORD_ATTEMPTS="${OWRT_FOREIGN_PASSWORD_ATTEMPTS:-5}"
@@ -1257,10 +1259,152 @@ foreign_import_summary_lines() {
 	if [ "${FOREIGN_PACKAGES_REQUIRED:-0}" -gt 0 ]; then
 		printf 'Packages for the import: %s\n' \
 			"$(awk -F'|' '$1 == "required" { printf "%s ", $2 }' "$FOREIGN_WORKDIR/out/packages.txt")"
+		foreign_import_bundle_matches "${PAYLOAD_VERSION:-}" ||
+			printf 'WARNING: the packages are for OpenWrt %s, not %s; VPN and traffic shaping will be missing\n' \
+				"$(foreign_import_bundle_version)" "${PAYLOAD_VERSION:-unknown}"
 	fi
 	if [ "${FOREIGN_PACKAGES_RECOMMENDED:-0}" -gt 0 ]; then
 		printf 'Recommended packages (not installed): %s, listed in the report\n' "$FOREIGN_PACKAGES_RECOMMENDED"
 	fi
+}
+
+foreign_import_bundle_version() {
+	sed -n 's/^openwrt_version=\([A-Za-z0-9._-]*\)$/\1/p' "$FOREIGN_BUNDLE_DIR/bundle.txt" 2>/dev/null |
+		head -n 1
+}
+
+# Kernel modules fit one kernel build only, so the packages must be made for
+# the release that is installed.
+foreign_import_bundle_matches() {
+	[ "$(foreign_import_bundle_version)" = "$1" ]
+}
+
+# Download the bundle of another official release into RAM, before anything is
+# erased. The layout is that of the embedded bundle, so the installation code
+# is the same. apk accepts only indexes signed with the OpenWrt release key,
+# and checks every package against them. External packages come from the
+# installer medium: they have no feed and need no kernel module of their own.
+foreign_import_fetch_bundle() {
+	foreign_fetch_version="$1"
+	foreign_fetch_kernel="$2"
+	foreign_fetch_dest="$3"
+	FOREIGN_ERROR=""
+	case "$foreign_fetch_version" in
+		""|*[!0-9.]*) FOREIGN_ERROR="The release version is invalid."; return 1 ;;
+	esac
+	case "$foreign_fetch_kernel" in
+		""|.*|*[!A-Za-z0-9._-]*) FOREIGN_ERROR="The kernel identity of the release is invalid."; return 1 ;;
+	esac
+	foreign_fetch_packages="$(sed -n 's/^package=\([A-Za-z0-9][A-Za-z0-9._+-]*\)$/\1/p' \
+		"$FOREIGN_EMBEDDED_BUNDLE_DIR/bundle.txt" 2>/dev/null)"
+	[ -n "$foreign_fetch_packages" ] || {
+		FOREIGN_ERROR="The installer medium has no list of import packages."
+		return 1
+	}
+	foreign_fetch_available="$(netinstall_mem_available_bytes || true)"
+	if ! is_positive_integer "$foreign_fetch_available" ||
+		[ "$foreign_fetch_available" -lt $((100663296 + FOREIGN_RAM_RESERVE_BYTES)) ]; then
+		FOREIGN_ERROR="Not enough free RAM for the import packages."
+		return 1
+	fi
+	foreign_fetch_url="https://downloads.openwrt.org/releases/$foreign_fetch_version"
+	foreign_fetch_work="$foreign_fetch_dest.work"
+	rm -rf "$foreign_fetch_dest" "$foreign_fetch_work"
+	mkdir -p "$foreign_fetch_dest" "$foreign_fetch_work/root" || {
+		FOREIGN_ERROR="Could not create the RAM directory for the import packages."
+		return 1
+	}
+	set --
+	: > "$foreign_fetch_work/feeds"
+	for foreign_fetch_feed in targets/x86/64/packages "targets/x86/64/kmods/$foreign_fetch_kernel" \
+		packages/x86_64/base packages/x86_64/luci packages/x86_64/packages packages/x86_64/routing; do
+		foreign_fetch_dir="$(printf '%s' "$foreign_fetch_feed" | tr '/' '_')"
+		mkdir -p "$foreign_fetch_dest/$foreign_fetch_dir"
+		netinstall_curl_get "$foreign_fetch_url/$foreign_fetch_feed/packages.adb" \
+			"$foreign_fetch_dest/$foreign_fetch_dir/packages.adb" 120 || {
+			FOREIGN_ERROR="Could not download the package index of $foreign_fetch_feed."
+			return 1
+		}
+		printf '%s|%s\n' "$foreign_fetch_dir" "$foreign_fetch_feed" >> "$foreign_fetch_work/feeds"
+		set -- "$@" --repository "$foreign_fetch_dest/$foreign_fetch_dir/packages.adb"
+	done
+
+	foreign_fetch_apk() {
+		"$FOREIGN_APK" --root "$foreign_fetch_work/root" --keys-dir "$FOREIGN_APK_KEYS" \
+			--no-logfile --repositories-file /dev/null --network=no --cache=no "$@" </dev/null
+	}
+	# shellcheck disable=SC2086 # Validated package names, split on purpose.
+	if ! foreign_fetch_apk add --arch x86_64 --initdb >> "$INSTALL_LOG" 2>&1 ||
+		! foreign_fetch_apk "$@" fetch --recursive --url --simulate $foreign_fetch_packages \
+			> "$foreign_fetch_work/files" 2>> "$INSTALL_LOG"; then
+		FOREIGN_ERROR="The import packages do not resolve for OpenWrt $foreign_fetch_version."
+		return 1
+	fi
+	: > "$foreign_fetch_work/curl.conf"
+	while IFS= read -r foreign_fetch_path; do
+		foreign_fetch_file="${foreign_fetch_path##*/}"
+		foreign_fetch_dir="${foreign_fetch_path%/*}"
+		foreign_fetch_dir="${foreign_fetch_dir##*/}"
+		foreign_fetch_feed="$(awk -F'|' -v d="$foreign_fetch_dir" '$1 == d { print $2; exit }' \
+			"$foreign_fetch_work/feeds")"
+		case "$foreign_fetch_file" in
+			.*|*[!A-Za-z0-9._+~-]*) foreign_fetch_feed="" ;;
+			*.apk) ;;
+			*) foreign_fetch_feed="" ;;
+		esac
+		[ -n "$foreign_fetch_feed" ] || {
+			FOREIGN_ERROR="The package index names an unexpected file."
+			return 1
+		}
+		printf 'url = "%s"\noutput = "%s"\n' \
+			"$foreign_fetch_url/$foreign_fetch_feed/$foreign_fetch_file" \
+			"$foreign_fetch_dest/$foreign_fetch_dir/$foreign_fetch_file" >> "$foreign_fetch_work/curl.conf"
+	done < "$foreign_fetch_work/files"
+	[ -s "$foreign_fetch_work/curl.conf" ] || {
+		FOREIGN_ERROR="The package index of OpenWrt $foreign_fetch_version names no import package."
+		return 1
+	}
+	if ! curl --fail --fail-early --silent --show-error --proto '=https' --tlsv1.2 \
+		--connect-timeout 10 --max-time 300 --retry 2 --max-filesize 33554432 \
+		--config "$foreign_fetch_work/curl.conf" >> "$INSTALL_LOG" 2>&1; then
+		FOREIGN_ERROR="The download of the import packages failed."
+		return 1
+	fi
+	if [ -d "$FOREIGN_EMBEDDED_BUNDLE_DIR/external" ]; then
+		cp -r "$FOREIGN_EMBEDDED_BUNDLE_DIR/external" "$foreign_fetch_dest/external" || {
+			FOREIGN_ERROR="Could not copy the external packages into RAM."
+			return 1
+		}
+	fi
+	{
+		printf 'openwrt_version=%s\n' "$foreign_fetch_version"
+		sed -n '/^feature=/p; /^package=/p' "$FOREIGN_EMBEDDED_BUNDLE_DIR/bundle.txt"
+	} > "$foreign_fetch_dest/bundle.txt"
+	rm -rf "$foreign_fetch_work"
+	FOREIGN_BUNDLE_DIR="$foreign_fetch_dest"
+	return 0
+}
+
+# Safe Upgrade and rescue replace the root file system but keep an import.
+# Install its packages again, including those that were missing before.
+foreign_import_reinstall_packages() {
+	foreign_again_state="$1/etc/owrt-installer/foreign"
+	case "$INSTALL_MODE" in
+		rescue|safe-upgrade) ;;
+		*) return 0 ;;
+	esac
+	[ -d "$foreign_again_state" ] || return 0
+	foreign_again_list="$STORAGE_RESCUE_FOREIGN_DIR/packages.list"
+	cat "$foreign_again_state/packages-installed.txt" "$foreign_again_state/packages-pending.txt" 2>/dev/null |
+		LC_ALL=C sort -u | while IFS= read -r foreign_again_pkg; do
+		if awk -F'|' -v n="$foreign_again_pkg" '$1 == n { found = 1 } END { exit !found }' \
+			"$FOREIGN_BUNDLE_DIR/external/manifest.txt" 2>/dev/null; then
+			printf 'external|%s\n' "$foreign_again_pkg"
+		else
+			printf 'required|%s\n' "$foreign_again_pkg"
+		fi
+	done > "$foreign_again_list"
+	foreign_import_install_packages "$1" "$foreign_again_list" "$STORAGE_RESCUE_FOREIGN_DIR/apk.log"
 }
 
 # Install the OpenWrt packages that the converted configuration needs from
@@ -1273,6 +1417,8 @@ foreign_import_summary_lines() {
 # imported settings take effect once they are installed.
 foreign_import_install_packages() {
 	foreign_root="$1"
+	foreign_list="${2:-$FOREIGN_WORKDIR/out/packages.txt}"
+	foreign_log="${3:-$FOREIGN_WORKDIR/apk.log}"
 	foreign_state="$foreign_root/etc/owrt-installer/foreign"
 	foreign_wanted=""
 	foreign_ext_wanted=""
@@ -1280,7 +1426,7 @@ foreign_import_install_packages() {
 	foreign_pending=""
 	foreign_ext_manifest="$FOREIGN_BUNDLE_DIR/external/manifest.txt"
 
-	[ -s "$FOREIGN_WORKDIR/out/packages.txt" ] || return 0
+	[ -s "$foreign_list" ] || return 0
 	while IFS='|' read -r foreign_kind foreign_pkg; do
 		case "$foreign_pkg" in
 			""|*[!A-Za-z0-9._+-]*|-*) continue ;;
@@ -1289,7 +1435,7 @@ foreign_import_install_packages() {
 			required) foreign_wanted="$foreign_wanted $foreign_pkg" ;;
 			external) foreign_ext_wanted="$foreign_ext_wanted $foreign_pkg" ;;
 		esac
-	done < "$FOREIGN_WORKDIR/out/packages.txt"
+	done < "$foreign_list"
 	[ -n "$foreign_wanted$foreign_ext_wanted" ] || return 0
 
 	# Official dependencies of the wanted external packages.
@@ -1334,12 +1480,12 @@ foreign_import_install_packages() {
 	elif [ "$#" -eq 0 ]; then
 		foreign_pending="$foreign_pending$foreign_wanted"
 		log "The offline package bundle is missing; imported features need packages:$foreign_wanted"
-	elif foreign_apk_add "$foreign_wanted" "$@" >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+	elif foreign_apk_add "$foreign_wanted" "$@" >> "$foreign_log" 2>&1 </dev/null; then
 		foreign_installed="$foreign_wanted"
 	else
 		# One unavailable package fails the whole transaction; retry singly.
 		for foreign_pkg in $foreign_wanted; do
-			if foreign_apk_add "$foreign_pkg" "$@" >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+			if foreign_apk_add "$foreign_pkg" "$@" >> "$foreign_log" 2>&1 </dev/null; then
 				foreign_installed="$foreign_installed $foreign_pkg"
 			else
 				foreign_pending="$foreign_pending $foreign_pkg"
@@ -1370,7 +1516,7 @@ foreign_import_install_packages() {
 	done
 	if [ -n "$foreign_ext_files" ]; then
 		# shellcheck disable=SC2086
-		if foreign_apk_add "$foreign_ext_files" --allow-untrusted >> "$FOREIGN_WORKDIR/apk.log" 2>&1 </dev/null; then
+		if foreign_apk_add "$foreign_ext_files" --allow-untrusted >> "$foreign_log" 2>&1 </dev/null; then
 			foreign_installed="$foreign_installed$foreign_ext_ok"
 		else
 			foreign_pending="$foreign_pending$foreign_ext_ok"
@@ -1385,7 +1531,7 @@ foreign_import_install_packages() {
 	for foreign_pkg in $foreign_pending; do
 		printf '%s\n' "$foreign_pkg" >> "$foreign_state/packages-pending.txt"
 	done
-	cp "$FOREIGN_WORKDIR/apk.log" "$foreign_state/packages.log" 2>/dev/null || :
+	cp "$foreign_log" "$foreign_state/packages.log" 2>/dev/null || :
 	chmod 0600 "$foreign_state"/packages-*.txt "$foreign_state/packages.log" 2>/dev/null || :
 
 	{

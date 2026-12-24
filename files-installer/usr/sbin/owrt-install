@@ -687,6 +687,7 @@ reset_to_embedded_payload() {
 	PAYLOAD_SOURCE_ID="embedded"
 	PAYLOAD_SOURCE_LABEL="Embedded installer image"
 	PAYLOAD_VERSION=""
+	FOREIGN_BUNDLE_DIR="$FOREIGN_EMBEDDED_BUNDLE_DIR"
 	ui_set_payload_version ""
 	PAYLOAD_FILENAME="target.img.gz"
 	PAYLOAD_IMAGE_TYPE="ext4-combined-efi"
@@ -1251,6 +1252,55 @@ configure_netinstall_network() {
 	done
 }
 
+# The offline packages of a pfSense/OPNsense import are made for the embedded
+# release. Fetch those of the downloaded release while the network is up.
+fetch_online_import_packages() {
+	netinstall_profiles="$NETINSTALL_WORKDIR/profiles.json"
+	FOREIGN_BUNDLE_DIR="$FOREIGN_EMBEDDED_BUNDLE_DIR"
+	foreign_import_bundle_matches "$PAYLOAD_VERSION" && return 0
+	ui_install_stage "Import packages" \
+		"Downloading the packages of a pfSense/OPNsense import for OpenWrt $PAYLOAD_VERSION." "$INSTALL_LOG"
+	netinstall_curl_get "$netinstall_base_url/profiles.json" "$netinstall_profiles" 60 || {
+		FOREIGN_ERROR="Could not download the release description."
+		return 1
+	}
+	netinstall_profiles_sha="$(awk '$2 == "*profiles.json" { print $1 }' "$netinstall_sums")"
+	if [ -z "$netinstall_profiles_sha" ] ||
+		[ "$(sha256sum "$netinstall_profiles" | awk '{ print $1 }')" != "$netinstall_profiles_sha" ]; then
+		FOREIGN_ERROR="The release description does not match the signed manifest."
+		return 1
+	fi
+	netinstall_kernel="$(jsonfilter -i "$netinstall_profiles" -e '@.linux_kernel.version' 2>/dev/null)-$(
+		jsonfilter -i "$netinstall_profiles" -e '@.linux_kernel.release' 2>/dev/null)-$(
+		jsonfilter -i "$netinstall_profiles" -e '@.linux_kernel.vermagic' 2>/dev/null)"
+	foreign_import_fetch_bundle "$PAYLOAD_VERSION" "$netinstall_kernel" "$NETINSTALL_WORKDIR/foreign-packages"
+}
+
+# Returns 1 if the user prefers the embedded image.
+prepare_online_import_packages() {
+	while ! fetch_online_import_packages; do
+		rm -rf "$NETINSTALL_WORKDIR/foreign-packages" "$NETINSTALL_WORKDIR/foreign-packages.work"
+		autostart_serial_marker "OWRT_INSTALLER_NETINSTALL_IMPORT_PACKAGES=unavailable"
+		append_install_log "WARNING: Import packages for OpenWrt $PAYLOAD_VERSION: $FOREIGN_ERROR"
+		if [ "$ASSUME_YES" = "1" ]; then
+			warn "$FOREIGN_ERROR An import into OpenWrt $PAYLOAD_VERSION will lack VPN and traffic shaping packages."
+			return 0
+		fi
+		menu_reset
+		menu_note "$FOREIGN_ERROR Only a pfSense/OPNsense import needs these packages."
+		menu_add "retry" "Retry the download of the import packages"
+		menu_add "continue" "Continue with OpenWrt $PAYLOAD_VERSION; an import will lack VPN and traffic shaping"
+		menu_add "embedded" "Use the embedded OpenWrt image, which has all import packages"
+		select_from_menu "Import packages unavailable" "import package action"
+		case "$SELECTED_VALUE" in
+			continue) return 0 ;;
+			embedded) return 1 ;;
+		esac
+	done
+	autostart_serial_marker "OWRT_INSTALLER_NETINSTALL_IMPORT_PACKAGES=$(foreign_import_bundle_version)"
+	return 0
+}
+
 prepare_online_payload() {
 	init_netinstall_workdir || die "$NETINSTALL_ERROR"
 	if ! netinstall_has_default_route; then
@@ -1258,6 +1308,12 @@ prepare_online_payload() {
 	fi
 	while :; do
 		if acquire_downloaded_payload; then
+			if ! prepare_online_import_packages; then
+				restore_netinstall_network
+				reset_to_embedded_payload
+				autostart_serial_marker "OWRT_INSTALLER_NETINSTALL_FALLBACK=embedded"
+				return 0
+			fi
 			restore_netinstall_network
 			ui_notice "Online image ready" "OpenWrt $PAYLOAD_VERSION $PAYLOAD_BOOT_MODE image is signed, downloaded into RAM, and verified. Target disk selection starts next."
 			return 0
@@ -2077,7 +2133,7 @@ prepare_interactive_rescue() {
 		fi
 		rescue_foreign_note=""
 		[ -z "$STORAGE_RESCUE_FOREIGN_DIR" ] ||
-			rescue_foreign_note=" The files of the earlier pfSense/OPNsense import are kept; the first boot installs its packages again and restarts once."
+			rescue_foreign_note=" The files of the earlier pfSense/OPNsense import are kept, and its packages are installed again."
 		ui_notice "Rescue ready" \
 			"Validated RAM snapshot from OpenWrt $STORAGE_RESCUE_SOURCE_VERSION: $CONFIG_IMPORT_MEMBER_COUNT members, $(bytes_as_mib "$CONFIG_IMPORT_COMPRESSED_SIZE"), SHA-256 $CONFIG_IMPORT_SHA256. Package inventory: $STORAGE_RESCUE_PACKAGE_COUNT names. Skipped links or special/installer-owned entries: $STORAGE_RESCUE_SKIPPED.$rescue_foreign_note"
 		return 0
@@ -3413,6 +3469,7 @@ write_installed_config() {
 	config_import_apply_to_target "$TARGET_MOUNT"
 	storage_apply_foreign_files "$TARGET_MOUNT"
 	foreign_import_apply_to_target "$TARGET_MOUNT"
+	foreign_import_reinstall_packages "$TARGET_MOUNT"
 	write_storage_target_config "$TARGET_MOUNT" "$target"
 	install_target_upgrade_guard "$TARGET_MOUNT"
 

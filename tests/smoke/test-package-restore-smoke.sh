@@ -96,6 +96,18 @@ for name in kea-dhcp4 unbound-daemon luci-app-kea; do : > "$c/apk/installed/$nam
 restore --check && fail "a new installation has nothing to restore"
 [ -e "$c/marker" ] || fail "the first boot of a new installation must be recorded"
 
+# A package that the previous image did not have is tried again.
+new_case formerly-pending
+: > "$c/apk/installed/kea-dhcp4"
+: > "$c/apk/installed/luci-app-kea"
+printf 'kea-dhcp4\nluci-app-kea\n' > "$c/state/packages-installed.txt"
+printf 'unbound-daemon\n' > "$c/state/packages-pending.txt"
+restore --check || fail "a pending package must be tried with a new image"
+restore || fail "the pending package was not installed"
+[ ! -s "$c/state/packages-pending.txt" ] || fail "an installed package stayed pending"
+[ "$(tr '\n' ' ' < "$c/state/packages-installed.txt")" = "kea-dhcp4 luci-app-kea unbound-daemon " ] ||
+	fail "the package list is wrong: $(cat "$c/state/packages-installed.txt")"
+
 new_case unavailable
 rm "$c/apk/available/unbound-daemon"
 restore || fail "one missing package must not stop the others"

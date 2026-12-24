@@ -264,7 +264,20 @@ run_foreign_state_smoke() {
 	mkdir -p "$state" "$root/etc/kea" "$root/etc/unbound" "$root/etc/openvpn/ovpns1" \
 		"$root/etc/hotplug.d/iface" "$root/etc/init.d" "$root/etc/rc.d"
 	printf '%s\n' 'port igb0 eth0' > "$state/applied"
-	printf '%s\n' kea-dhcp4 unbound-daemon > "$state/packages-installed.txt"
+	printf '%s\n' kea-dhcp4 luci-app-kea unbound-daemon > "$state/packages-installed.txt"
+	printf '%s\n' kmod-wireguard > "$state/packages-pending.txt"
+	mkdir -p "$work_dir/bundle/base" "$work_dir/bundle/external"
+	printf 'openwrt_version=25.12.7\n' > "$work_dir/bundle/bundle.txt"
+	printf 'index\n' > "$work_dir/bundle/base/packages.adb"
+	printf 'package\n' > "$work_dir/bundle/external/luci-app-kea-1.apk"
+	printf 'luci-app-kea|luci-app-kea-1.apk|%s|\n' \
+		"$(sha256sum "$work_dir/bundle/external/luci-app-kea-1.apk" | awk '{ print $1 }')" \
+		> "$work_dir/bundle/external/manifest.txt"
+	cat > "$work_dir/apk" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work_dir/apk-calls"
+EOF
+	chmod 0755 "$work_dir/apk"
 	printf '%s\n' '<pfsense/>' > "$state/source-config.xml"
 	printf '%s\n' '{ "Dhcp4": {} }' > "$root/etc/kea/kea-dhcp4.conf"
 	chmod 0600 "$root/etc/kea/kea-dhcp4.conf"
@@ -288,6 +301,7 @@ run_foreign_state_smoke() {
 	OWRT_INSTALL_TEST_SOURCE_ONLY=1 OWRT_STORAGE_TEST_MODE=1 \
 	OWRT_STORAGE_TEST_PARTITIONS_FILE="$partitions" OWRT_IMPORT_TEST_MODE=1 \
 	OWRT_IMPORT_TEST_MEM_AVAILABLE=1073741824 TMPDIR="$work_dir" UI_LIB="$UI_LIB" \
+	OWRT_FOREIGN_BUNDLE_DIR="$work_dir/bundle" OWRT_FOREIGN_APK="$work_dir/apk" \
 	CONFIG_IMPORT_LIB="$IMPORT_LIB" STORAGE_LIB="$STORAGE_LIB" sh -eu -c '
 		. "$1"
 		INSTALL_LOG="$2/install.log"
@@ -297,14 +311,24 @@ run_foreign_state_smoke() {
 		INSTALL_MODE=safe-upgrade
 		config_import_apply_to_target "$3"
 		storage_apply_foreign_files "$3"
+		cmp "$4/packages-installed.txt" "$3/etc/owrt-installer/foreign/packages-installed.txt"
+		foreign_import_reinstall_packages "$3"
 		cleanup
-	' sh "$INSTALLER" "$work_dir" "$target" > "$out_file" 2>&1 || {
+	' sh "$INSTALLER" "$work_dir" "$target" "$state" > "$out_file" 2>&1 || {
 		sed -n '1,260p' "$out_file" >&2 || true
 		fail "Safe Upgrade of an imported system failed"
 	}
 
-	for name in etc/owrt-installer/foreign/applied etc/owrt-installer/foreign/packages-installed.txt \
-		etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea; do
+	assert_contains "$work_dir/apk-calls" "add kea-dhcp4 kmod-wireguard unbound-daemon"
+	assert_contains "$work_dir/apk-calls" "add $work_dir/bundle/external/luci-app-kea-1.apk"
+	assert_contains "$work_dir/apk-calls" "--root $target"
+	[ "$(LC_ALL=C sort "$target/etc/owrt-installer/foreign/packages-installed.txt" | tr '\n' ' ')" = \
+		"kea-dhcp4 kmod-wireguard luci-app-kea unbound-daemon " ] ||
+		fail "Safe Upgrade did not record the packages of the import"
+	[ ! -s "$target/etc/owrt-installer/foreign/packages-pending.txt" ] ||
+		fail "a package that is installed now must not stay pending"
+
+	for name in etc/owrt-installer/foreign/applied etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea; do
 		cmp "$root/$name" "$target/$name" || fail "Safe Upgrade lost /$name"
 		[ "$(stat -c %a "$root/$name")" = "$(stat -c %a "$target/$name")" ] ||
 			fail "Safe Upgrade changed the mode of /$name"
