@@ -1112,9 +1112,10 @@ storage_collect_foreign_files() {
 			etc/hotplug.d/iface/90-owrt-foreign-blocklists \
 			etc/adblock/adblock.allowlist etc/adblock/adblock.blocklist \
 			etc/banip/banip.allowlist etc/banip/banip.blocklist
-		if [ -d "$storage_foreign_base/etc/openvpn" ]; then
-			(cd "$storage_foreign_base" && find etc/openvpn -xdev -type f -print)
-		fi
+		for storage_foreign_name in etc/openvpn etc/haproxy-advanced/certs; do
+			[ ! -d "$storage_foreign_base/$storage_foreign_name" ] ||
+				(cd "$storage_foreign_base" && find "$storage_foreign_name" -xdev -type f -print)
+		done
 	} > "$storage_foreign_list" || return 1
 	storage_foreign_total=0
 	while IFS= read -r storage_foreign_name; do
@@ -1177,6 +1178,8 @@ storage_apply_foreign_files() {
 		append_line_once "/etc/hotplug.d/iface/90-owrt-foreign-$storage_foreign_name" \
 			"$storage_foreign_target/etc/sysupgrade.conf"
 	done
+	[ ! -d "$storage_foreign_target/etc/haproxy-advanced/certs" ] ||
+		append_line_once /etc/haproxy-advanced/certs "$storage_foreign_target/etc/sysupgrade.conf"
 	if [ -s "$STORAGE_RESCUE_FOREIGN_DIR/block-lists.cron" ]; then
 		mkdir -p "$storage_foreign_target/etc/crontabs" || die "Could not create the crontab directory"
 		while IFS= read -r storage_foreign_name; do

@@ -1088,19 +1088,21 @@ foreign_import_embedded_version() {
 
 # $1: package names; prints them with what they are for.
 foreign_import_describe_unofficial() {
-	foreign_ha="" foreign_kea="" foreign_mwan="" foreign_other=""
+	foreign_ha="" foreign_kea="" foreign_mwan="" foreign_haproxy="" foreign_other=""
 	for foreign_name in $1; do
 		case "$foreign_name" in
 			luci-app-kea) foreign_kea="luci-app-kea (web pages for the Kea DHCP server)" ;;
 			ha-cluster|luci-app-ha-cluster|owsync) foreign_ha="$foreign_ha${foreign_ha:+, }$foreign_name" ;;
 			mwan3|luci-app-mwan3) foreign_mwan="$foreign_mwan${foreign_mwan:+, }$foreign_name" ;;
+			haproxy-advanced|luci-app-haproxy-advanced) foreign_haproxy="$foreign_haproxy${foreign_haproxy:+, }$foreign_name" ;;
 			*) foreign_other="$foreign_other${foreign_other:+, }$foreign_name" ;;
 		esac
 	done
 	[ -z "$foreign_ha" ] || foreign_ha="$foreign_ha (high availability, HA)"
 	[ -z "$foreign_mwan" ] || foreign_mwan="$foreign_mwan (several uplinks)"
+	[ -z "$foreign_haproxy" ] || foreign_haproxy="$foreign_haproxy (reverse proxy)"
 	foreign_text=""
-	for foreign_name in "$foreign_kea" "$foreign_ha" "$foreign_mwan" "$foreign_other"; do
+	for foreign_name in "$foreign_kea" "$foreign_ha" "$foreign_mwan" "$foreign_haproxy" "$foreign_other"; do
 		[ -z "$foreign_name" ] || foreign_text="$foreign_text${foreign_text:+; }$foreign_name"
 	done
 	printf '%s' "$foreign_text"
@@ -1489,6 +1491,8 @@ foreign_import_reinstall_packages() {
 		fi
 	done > "$foreign_again_list"
 	foreign_import_install_packages "$1" "$foreign_again_list" "$STORAGE_RESCUE_FOREIGN_DIR/apk.log"
+	# The import turned the sample service of the haproxy package off.
+	[ ! -e "$1/etc/init.d/haproxy-advanced" ] || rm -f "$1"/etc/rc.d/[SK]??haproxy
 }
 
 # Install the OpenWrt packages that the converted configuration needs from

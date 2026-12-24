@@ -20,6 +20,8 @@ import * as ipsec from './ipsec.uc';
 import * as shaper from './shaper.uc';
 import * as svc from './svc.uc';
 import * as blocklists from './blocklists.uc';
+import * as haproxy from './haproxy.uc';
+import * as webgui from './webgui.uc';
 
 const LAGG_POLICY = {
 	failover: 'active-backup', lacp: '802.3ad', loadbalance: 'balance-xor',
@@ -882,10 +884,12 @@ export function translate(model, mapping, opts) {
 	services.emit(ctx);
 	svc.emit(ctx);
 	blocklists.emit(ctx);
+	haproxy.emit(ctx);
+	webgui.emit(ctx);
 	fw.emit(ctx);
 
 	if (ctx.model.certificate_authorities)
-		ctx.skip(`Certificates: ${ctx.model.certificate_authorities} certificate authorities and their certificates are not imported, except those of a converted OpenVPN instance.`);
+		ctx.skip(`Certificates: ${ctx.model.certificate_authorities} certificate authorities and their certificates are not imported, except those of a converted OpenVPN instance${ctx.haproxy_certs ? ' or HAProxy service' : ''}.`);
 	ipsec.emit_firewall(ctx);
 	mwan.emit(ctx);
 	shaper.emit(ctx);

@@ -30,7 +30,7 @@ import { cursor } from 'uci';
 const PLACEHOLDER = /\$\{port:([A-Za-z0-9_.]+)\}/g;
 const IGNORED = /^(lo|br-|docker|veth|tun|tap|wg|ppp|ifb|gre|erspan|ip6tnl|sit|bond)/;
 const CONFIGS = [ 'network', 'dhcp', 'firewall', 'system', 'ddns', 'upnpd', 'openvpn', 'dropbear', 'rpcd', 'kea', 'unbound',
-	'mwan3', 'ipsec', 'sqm', 'snmpd', 'lldpd', 'etherwake', 'adblock', 'banip' ];
+	'mwan3', 'ipsec', 'sqm', 'snmpd', 'lldpd', 'etherwake', 'adblock', 'banip', 'haproxy-advanced', 'uhttpd' ];
 const FILE_PATHS = [
 	/^\/etc\/openvpn\/(server|client)[0-9]+\/(ca\.crt|server\.crt|server\.key|client\.crt|client\.key|tls\.key|auth\.txt)$/,
 	/^\/etc\/dropbear\/authorized_keys$/,
@@ -39,11 +39,12 @@ const FILE_PATHS = [
 	/^\/etc\/avahi\/avahi-daemon\.conf$/,
 	/^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-(kea|blocklists)$/,
 	/^\/etc\/crontabs\/root$/,
+	/^\/etc\/haproxy-advanced\/certs\/[A-Za-z0-9_]+\.pem$/,
 	/^\/etc\/adblock\/adblock\.(allowlist|blocklist)$/,
 	/^\/etc\/banip\/banip\.(allowlist|blocklist)$/,
 ];
 // Services that a plan may enable or disable.
-const SERVICES = [ 'dnsmasq', 'odhcpd', 'kea', 'unbound', 'swanctl' ];
+const SERVICES = [ 'dnsmasq', 'odhcpd', 'kea', 'unbound', 'swanctl', 'haproxy' ];
 const USER_NAME = /^[a-z_][a-z0-9_-]{0,30}$/;
 // Files that may be executable: generated hotplug scripts only.
 const EXEC_PATHS = [ /^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-[a-z]+$/ ];
@@ -183,7 +184,7 @@ function set_values(config, sid, values) {
 		if (!match(k, /^[A-Za-z0-9_]+$/))
 			die(`invalid option name ${k}`);
 
-		if (v == null)
+		if (v == null || (type(v) == 'array' && !length(v)))
 			c.delete(config, sid, k);
 		else
 			c.set(config, sid, k, subst(type(v) == 'array' ? map(v, (x) => `${x}`) : `${v}`));
@@ -418,6 +419,8 @@ for (let o in deferred) {
 
 			if (o.mode == '0755')
 				push(keep, o.path);
+			else if (match(o.path, /^\/etc\/haproxy-advanced\/certs\//) && !('/etc/haproxy-advanced/certs' in keep))
+				push(keep, '/etc/haproxy-advanced/certs');
 		}
 		else if (o.op == 'user') {
 			add_user(o);

@@ -63,12 +63,14 @@ new_case() {
 	: > "$c/apk/available/unbound-daemon"
 	: > "$c/apk/reboots"
 	: > "$c/apk/calls"
+	mkdir -p "$c/init.d"
 }
 
 restore() {
 	APK_STATE="$c/apk" OWRT_RESTORE_STATE_DIR="$c/state" OWRT_RESTORE_BUNDLE_DIR="$c/bundle" \
 		OWRT_RESTORE_MARKER="$c/marker" OWRT_RESTORE_APK="$WORK/apk" \
-		OWRT_RESTORE_REBOOT="$WORK/reboot" OWRT_RESTORE_CONSOLE="$c/console" sh "$SCRIPT" "$@"
+		OWRT_RESTORE_REBOOT="$WORK/reboot" OWRT_RESTORE_CONSOLE="$c/console" \
+		OWRT_RESTORE_INIT_DIR="$c/init.d" sh "$SCRIPT" "$@"
 }
 
 reboots() {
@@ -76,6 +78,11 @@ reboots() {
 }
 
 new_case upgraded
+# The import turned the sample service of the haproxy package off.
+# shellcheck disable=SC2016 # The generated script expands $1.
+printf '#!/bin/sh\necho "$1" >> "%s/haproxy-calls"\n' "$c" > "$c/init.d/haproxy"
+cp "$c/init.d/haproxy" "$c/init.d/haproxy-advanced"
+chmod +x "$c/init.d/haproxy" "$c/init.d/haproxy-advanced"
 restore --check || fail "an upgraded system with an import must install its packages"
 restore || fail "restoring the packages failed: $(cat "$c/state/packages-restore.log")"
 for name in kea-dhcp4 unbound-daemon luci-app-kea; do
@@ -83,6 +90,7 @@ for name in kea-dhcp4 unbound-daemon luci-app-kea; do
 done
 [ "$(wc -l < "$c/apk/calls")" -eq 2 ] || fail "expected one official and one external transaction"
 [ "$(reboots)" = 1 ] || fail "the router must restart once after the installation"
+[ "$(cat "$c/haproxy-calls")" = disable ] || fail "the sample service of haproxy must be off again"
 [ ! -s "$c/state/packages-pending.txt" ] || fail "no package may be pending"
 grep -q 'restarting' "$c/console" || fail "the console does not say what happens"
 restore --check && fail "the next boot must not install or restart again"
@@ -134,7 +142,8 @@ new_case read-only
 c_marker_dir="$c/missing-directory"
 APK_STATE="$c/apk" OWRT_RESTORE_STATE_DIR="$c/state" OWRT_RESTORE_BUNDLE_DIR="$c/bundle" \
 	OWRT_RESTORE_MARKER="$c_marker_dir/marker" OWRT_RESTORE_APK="$WORK/apk" \
-	OWRT_RESTORE_REBOOT="$WORK/reboot" OWRT_RESTORE_CONSOLE="$c/console" sh "$SCRIPT" &&
+	OWRT_RESTORE_REBOOT="$WORK/reboot" OWRT_RESTORE_CONSOLE="$c/console" \
+		OWRT_RESTORE_INIT_DIR="$c/init.d" sh "$SCRIPT" &&
 	fail "a result that cannot be recorded must be an error"
 [ "$(reboots)" = 0 ] || fail "without a record a restart could repeat forever"
 grep -q 'could not record' "$c/console" || fail "the console does not name the missing record"

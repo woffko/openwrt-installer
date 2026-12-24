@@ -55,12 +55,13 @@ names do not need to match names used by the live installer.
 | --- | --- |
 | Target system | OpenWrt `25.12.7` x86/64 (kernel `6.12.122`), ext4, BIOS and UEFI, LuCI with HTTPS, and the installer's `sysupgrade` guard |
 | Live installer | the wizard, storage and rescue tools, the pfSense/OPNsense converter, and read-only UFS and ZFS readers |
-| Offline package bundle | 239 packages (21 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
+| Offline package bundle | 252 packages (24 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
 
 Unofficial packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
 `3.7_beta2-r3` (dl12345, with the patches in `packages/external-patches/`),
 luci-app-kea `0.16.0`, ha-cluster `2.0.0-r33`, luci-app-ha-cluster
-`2.0.0-r21`, and owsync `1.3.0-r8`. Sources, commits, and recommended
+`2.0.0-r21`, owsync `1.3.0-r8`, haproxy-advanced `0.2.0-r1`, and
+luci-app-haproxy-advanced `0.2.0-r1`. Sources, commits, and recommended
 packages that are not bundled are listed in
 [FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
 
@@ -357,6 +358,8 @@ Converted on first boot:
   and blocked entries. The router downloads the lists itself, updates them
   every night, and repeats a download that failed because the uplink came up
   late. A pfSense backup without package settings gets the default lists;
+- HAProxy of pfSense as HAProxy Advanced (see below);
+- the port of the web interface and the SSH port;
 - SSH: administrator SSH keys are added to root; other administrator and
   shell users are created with their SSH keys and a LuCI login.
 
@@ -372,6 +375,26 @@ address of each interface, so that the virtual IPs on that interface do not
 make it answer a request more than once. An interface without a link is tried
 again every five seconds, so DHCP starts when its cable is plugged in.
 
+**HAProxy.** HTTP, HTTPS, and TLS passthrough frontends of the pfSense package
+become listeners and services of
+[HAProxy Advanced](https://github.com/woffko/luci-app-haproxy-advanced) with
+their host names, servers, health checks, certificates, and access rules by
+source network, path, and login. Plain TCP frontends are reported. The result
+never lets more through than the source did: an allow rule without an
+equivalent is left out, and a service with another restriction that has none
+(for example one written by hand in the advanced settings) is created disabled,
+and the report says what to check. HAProxy users are created without a password
+and disabled. The certificate and its key are copied, but not their automatic
+renewal: the packages acme-acmesh, acme-acmesh-dnsapi, and luci-app-acme are
+installed, and a new certificate is issued under Services > ACME certificates or
+from HAProxy Advanced. The settings of os-haproxy of OPNsense are not converted.
+
+**Web interface.** LuCI listens on the port that the web interface had in the
+source. It never takes a port that a reverse proxy of the source used, because a
+firewall rule may open that port to the Internet; it then moves to port 8443 or
+the next free one of 10443 and 18443, and the report names it. The anti-lockout
+rule covers these ports and the SSH port of the source.
+
 Passwords of user accounts are never imported. The root password and every
 imported user's password must be set after first boot (LuCI or `passwd`).
 Service credentials that the configuration needs to work (PPPoE, Dynamic DNS,
@@ -380,9 +403,10 @@ OpenVPN client authentication, IPsec pre-shared keys) are transferred.
 Only the OpenWrt packages that the converted settings need are installed,
 from an offline bundle in the installer image: official packages with the
 signed feed indexes of the embedded release, and packages from outside the
-feeds (mwan3, luci-app-mwan3, luci-app-kea 0.16.0, and ha-cluster, owsync,
-and luci-app-ha-cluster from woffko/openwrt-ha-feed) built from pinned
-sources or pinned by SHA-256, installed only after their checksum matches.
+feeds (mwan3, luci-app-mwan3, luci-app-kea 0.16.0, haproxy-advanced and
+luci-app-haproxy-advanced 0.2.0, and ha-cluster, owsync, and
+luci-app-ha-cluster from woffko/openwrt-ha-feed) built from pinned sources or
+pinned by SHA-256, installed only after their checksum matches.
 Installed packages of the source system are mapped to OpenWrt equivalents
 and listed as recommendations; see
 [FOREIGN_PACKAGE_MAP.md](FOREIGN_PACKAGE_MAP.md).
@@ -394,12 +418,13 @@ installer asks:
 - **Yes** (default): the embedded OpenWrt image of this installer is written,
   even if a newer official release was downloaded, together with what the
   configuration needs of luci-app-kea (web pages for Kea), mwan3 and
-  luci-app-mwan3 (several uplinks), and ha-cluster, luci-app-ha-cluster, and
-  owsync (high availability). Upgrade such a system only with a newer release
+  luci-app-mwan3 (several uplinks), haproxy-advanced and
+  luci-app-haproxy-advanced (reverse proxy), and ha-cluster,
+  luci-app-ha-cluster, and owsync (high availability). Upgrade such a system only with a newer release
   of this installer: an image from openwrt.org has none of these packages.
 - **No**: only official OpenWrt packages are installed, and a downloaded newer
   release can be used. Kea itself is an official package and stays. Gateway
-  groups, rules with a gateway, the web pages for Kea, and the high
+  groups, rules with a gateway, HAProxy, the web pages for Kea, and the high
   availability packages are left out and listed in the report.
 
 `--foreign-unofficial yes|no` answers the question in automation; the default
@@ -419,8 +444,8 @@ Not converted and reported: CARP high availability settings, captive portal,
 schedules, IPv6 gateway groups, mobile IPsec clients, certificate and EAP
 authentication, route-based IPsec, shaper queues and per-host limiters,
 dynamic alias types (URL tables, GeoIP, host names), and the settings of
-recommended packages, among them certificates outside of OpenVPN and the custom
-options of Unbound; from pfBlockerNG the lists without a feed in adblock or
+recommended packages, among them certificates outside of OpenVPN and HAProxy,
+the settings of the ACME packages, and the custom options of Unbound; from pfBlockerNG the lists without a feed in adblock or
 banIP and blocking by country. A rule that uses a dynamic alias is left out as
 well, except for the rules of pfBlockerNG, which banIP replaces. **The traffic that such a rule blocked may
 pass on OpenWrt:** the installer shows the number of these rules, and the report

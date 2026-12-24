@@ -15,6 +15,8 @@ import * as ipsec from './ipsec.uc';
 import * as shaper from './shaper.uc';
 import * as svc from './svc.uc';
 import * as blocklists from './blocklists.uc';
+import * as haproxy from './haproxy.uc';
+import * as webgui from './webgui.uc';
 
 
 function add_skip(model, section, count, note) {
@@ -699,6 +701,8 @@ export function build(root) {
 	shaper.read(root, model);
 	svc.read(root, model);
 	blocklists.read(root, model);
+	haproxy.read(root, model);
+	webgui.read(root, model);
 	read_skipped(root, model);
 
 	return model;

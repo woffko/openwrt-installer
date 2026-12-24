@@ -251,7 +251,7 @@ const PRIVATE4 = [ '10.0.0.0/8', '127.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16
 const PRIVATE6 = [ 'fc00::/7' ];
 
 // Expand an alias recursively into address entries or ports.
-function expand_alias(ctx, name, want, seen) {
+export function expand_alias(ctx, name, want, seen) {
 	seen ??= {};
 
 	let a = ctx.model.aliases[name];
@@ -295,7 +295,7 @@ function expand_alias(ctx, name, want, seen) {
 	}
 
 	return out;
-}
+};
 
 function ports_of(ctx, p) {
 	if (p == null)
@@ -919,7 +919,7 @@ function emit_port_forwards(ctx) {
 //        dhcp_on, uplinks, extra_zones, anti_lockout }
 export function emit(ctx) {
 	ctx.ipsets = {};
-	ctx.unresolved_alias_entries = {};
+	ctx.unresolved_alias_entries ??= {};
 
 	let mode = ctx.model.outbound_nat.mode;
 	let masq = (mode == 'automatic' || mode == 'hybrid');
@@ -971,7 +971,8 @@ export function emit(ctx) {
 		let z = ctx.zone_of.lan ?? ctx.zone_of.wan;
 
 		ctx.op('firewall', 'add', 'rule', {
-			name: 'Anti-lockout', src: z, proto: 'tcp', dest_port: '22 80 443', target: 'ACCEPT',
+			name: 'Anti-lockout', src: z, proto: 'tcp', target: 'ACCEPT',
+			dest_port: join(' ', uniq(sort([ int(ctx.model.ssh?.port ?? 22), ...ctx.web_ports ], (a, b) => a - b))),
 		});
 		ctx.conv(`Anti-lockout rule: SSH and web access to the router from ${z}.`);
 	}

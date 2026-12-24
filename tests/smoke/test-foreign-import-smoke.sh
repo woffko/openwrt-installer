@@ -346,6 +346,178 @@ EOF
 	[ "$(wc -l < "$bh_dir/sleeps")" -eq 3 ] || fail "The block list script must stop once the lists are there"
 }
 
+# The HAProxy package of pfSense becomes HAProxy Advanced. What it lets through
+# must never be more than before, so the order and the kind of rules matter.
+run_haproxy_smoke() {
+	ha_dir="$1/haproxy"
+	mkdir -p "$ha_dir"
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$ha_dir/key.pem" \
+		-out "$ha_dir/crt.pem" -days 2 -subj /CN=cert.example.com \
+		-addext 'subjectAltName=DNS:cert.example.com,DNS:*.wild.example.com' >/dev/null 2>&1 ||
+		fail "openssl could not create a test certificate"
+	python3 -I - "$FIXTURES/pfsense-2.7.2-mixed-a.xml" "$ha_dir" <<'EOF'
+import base64
+import sys
+from xml.sax.saxutils import escape
+
+text = open(sys.argv[1]).read()
+out = sys.argv[2]
+
+
+def b64(value):
+    return base64.b64encode(value.encode()).decode()
+
+
+def tags(**values):
+    return "".join(f"<{k.replace('__', '-')}>{v if v.startswith('<') else escape(v)}</{k.replace('__', '-')}>"
+                   for k, v in values.items())
+
+
+def acl(name, expression, value, negate=False):
+    return "<item>" + tags(name=name, expression=expression, value=value, **({"not": "yes"} if negate else {})) + "</item>"
+
+
+def act(action, cond="", **fields):
+    extra = "".join(f"<{action}{k}>{escape(v)}</{action}{k}>" for k, v in fields.items())
+    return f"<item><action>{action}</action><acl>{escape(cond)}</acl>{extra}</item>"
+
+
+def frontend(name, addresses, acls="", actions="", pool="", kind="http", advanced="", **more):
+    addr = "".join("<item>" + tags(extaddr=a, extaddr_port=p, extaddr_ssl="yes" if s else "") + "</item>" for a, p, s in addresses)
+    return ("<item>" + tags(name=name, status="active", type=kind, ssloffloadcert="hacert", backend_serverpool=pool,
+                            forwardfor="yes", advanced=b64(advanced), **more)
+            + f"<a_extaddr>{addr}</a_extaddr><ha_acls>{acls}</ha_acls><a_actionitems>{actions}</a_actionitems></item>")
+
+
+def pool(name, servers, **more):
+    items = "".join("<item>" + tags(name=n, address=a, port=p, status=s, ssl=tls) + "</item>" for n, a, p, s, tls in servers)
+    return "<item>" + tags(name=name, **{"check_type": "none", **more}) + f"<ha_servers>{items}</ha_servers></item>"
+
+
+nas = frontend(
+    "nas", [("wan_ipv4", "443", True), ("lan_ipv4", "443", True), ("wan_ipv4", "80", False)],
+    acl("name", "host_matches", "nas.example.com") + acl("inside", "source_ip", "192.168.1.0/24")
+    + acl("admin", "path_starts_with", "/admin/") + acl("share", "path_starts_with", "/s/")
+    + acl("share", "path_starts_with", "/t/") + acl("odd", "path_regex", "^/x[0-9]") + acl("ok", "custom", "http_auth(Staff)"),
+    act("http-request_allow", "inside") + act("http-request_deny", "!name") + act("http-request_allow", "odd")
+    + act("http-request_deny", "!inside admin", deny_status="404") + act("http-request_allow", "share")
+    + act("http-request_auth", realm="realm NAS unless ok"),
+    "pool one", advanced="redirect scheme https if !{ ssl_fc }\n")
+apps = frontend(
+    "apps", [("opt2_ipv4", "8443", True)],
+    acl("h1", "host_matches", "one.example.com uno.example.com") + acl("h2", "host_matches", "two.example.com")
+    + acl("bad", "path_regex", "/secret") + acl("office", "source_ip", "198.51.100.0/24"),
+    act("use_backend", "h1", backend="pool one") + act("use_backend", "h2", backend="pool two")
+    + act("http-request_deny", "h2 bad") + act("http-request_deny", "h1 !office"), "pool two")
+passthrough = frontend(
+    "pass", [("opt4_ipv4", "443", True)], acl("sni", "ssl_sni_matches", "raw.example.com") + acl("office", "source_ip", "198.51.100.7"),
+    act("tcp-request_content_reject", "!office") + act("use_backend", "sni", backend="pool raw"), kind="https")
+plain = frontend("tcp", [("wan_ipv4", "2525", False)], pool="pool two", kind="tcp")
+pools = (pool("pool one", [("a", "192.168.1.50", "443", "active", "yes"), ("b", "192.168.1.51", "8080", "backup", "")],
+              balance="leastconn", check_type="HTTP", httpcheck_method="GET", monitor_uri="/health", strict_transport_security="600")
+         + pool("pool two", [("c", "192.168.1.52", "80", "active", "")])
+         + pool("pool raw", [("d", "192.168.1.53", "443", "active", "")]))
+users = "userlist Staff\nuser anna password $5$abc$SECRETHASH\nuser bert insecure-password SECRETWORD\n"
+settings = ("<haproxy><enable></enable><maxconn>1000</maxconn><advanced>" + b64(users) + "</advanced>"
+            f"<ha_backends>{nas}{apps}{passthrough}{plain}</ha_backends><ha_pools>{pools}</ha_pools></haproxy>"
+            "<package><name>haproxy</name></package>")
+cert = ("<cert><refid>hacert</refid><descr>web cert</descr><crt>" + b64(open(out + "/crt.pem").read())
+        + "</crt><prv>" + b64(open(out + "/key.pem").read()) + "</prv></cert>")
+if "<installedpackages>" in text:
+    text = text.replace("<installedpackages>", "<installedpackages>" + settings, 1)
+else:
+    text = text.replace("</pfsense>", "<installedpackages>" + settings + "</installedpackages></pfsense>", 1)
+text = text.replace("</pfsense>", cert + "</pfsense>", 1)
+start = text.index("<webgui>")
+default = text[:start] + "<webgui><protocol>https</protocol></webgui>" + text[text.index("</webgui>") + 9:]
+moved = text[:start] + "<webgui><protocol>https</protocol><port>8883</port></webgui>" + text[text.index("</webgui>") + 9:]
+open(out + "/default.xml", "w").write(default)
+open(out + "/moved.xml", "w").write(moved)
+EOF
+	for ha_case in default moved declined; do
+		ha_file="$ha_case"
+		set --
+		if [ "$ha_case" = declined ]; then
+			ha_file=default
+			set -- --unofficial no
+		fi
+		convert analyze --config "$ha_dir/$ha_file.xml" --inventory "$conv_dir/inventory.txt" --out "$ha_dir/$ha_case" "$@" ||
+			fail "HAProxy conversion failed ($ha_case)"
+		! grep -q 'SECRETHASH\|SECRETWORD' "$ha_dir/$ha_case/plan.json" "$ha_dir/$ha_case/report.txt" ||
+			fail "HAProxy passwords must not be imported"
+	done
+	assert_contains "$ha_dir/default/packages.txt" 'external|haproxy-advanced'
+	assert_contains "$ha_dir/default/packages.txt" 'required|haproxy'
+	assert_contains "$ha_dir/default/packages.txt" 'required|luci-app-acme'
+	assert_contains "$ha_dir/default/report.txt" 'haproxy: settings converted'
+	assert_contains "$ha_dir/default/report.txt" 'port 8443: two.example.com -> HAProxy Advanced service two_example_com. It is disabled, because this has no equivalent: a deny rule.'
+	assert_contains "$ha_dir/default/report.txt" 'HAProxy frontend "tcp": plain TCP is not supported'
+	assert_contains "$ha_dir/default/report.txt" 'Set new passwords for anna, bert'
+	assert_contains "$ha_dir/default/report.txt" 'port 443 belongs to the reverse proxy of the source; LuCI uses https port'
+	assert_contains "$ha_dir/moved/report.txt" 'Web interface: LuCI uses https port 8883, as in the source.'
+	assert_contains "$ha_dir/declined/report.txt" 'HAProxy is not converted: it needs HAProxy Advanced'
+	python3 -I - "$ha_dir" <<'EOF' || fail "HAProxy was converted wrongly"
+import json
+import sys
+
+
+def ops(case):
+    return json.load(open(f"{sys.argv[1]}/{case}/plan.json"))["ops"]
+
+
+def check(condition, what):
+    if not condition:
+        raise SystemExit(what)
+
+
+def ports(case):
+    gui = next(o["values"] for o in ops(case) if o["config"] == "uhttpd")
+    lock = next(o["values"]["dest_port"] for o in ops(case) if (o.get("values") or {}).get("name") == "Anti-lockout")
+    return gui["listen_http"], gui["listen_https"], lock
+
+
+plan = [o for o in ops("default") if o["config"] == "haproxy-advanced"]
+named = {o["name"]: o["values"] for o in plan if o["op"] == "section"}
+rules = {}
+for o in plan:
+    if o.get("type") == "rule":
+        rules.setdefault(o["values"]["service"], []).append(o["values"])
+nas = named["nas_example_com"]
+check(nas["enabled"] == "1" and nas["hostname"] == ["nas.example.com"] and nas["hsts_max_age"] == "600", nas)
+got = [(r["action"], r.get("source"), r.get("path"), r.get("deny_status"), r.get("auth_group")) for r in rules["nas_example_com"]]
+check(got == [
+    ("allow", ["192.168.1.0/24"], None, None, None),
+    ("deny", None, ["/admin/"], "404", None),
+    ("allow", None, ["/s/", "/t/"], None, None),
+    ("auth", None, None, None, "Staff"),
+], got)
+check([int(r["order"]) for r in rules["nas_example_com"]] == [10, 20, 30, 40], "order")
+listener = named[nas["listener"]]
+check(listener["address"] == ["wan", "lan"] and listener["port"] == "443" and listener["redirect_port"] == "80", listener)
+check(not any(v.get("port") == "80" for v in named.values()), "port 80 is only a redirect")
+# "Deny unless the office" is the last rule: let the office in, deny the rest.
+check(named["one_example_com"]["enabled"] == "1", "one: enabled")
+got = [(r["action"], r.get("source")) for r in rules["one_example_com"]]
+check(got == [("allow", ["198.51.100.0/24"]), ("deny", None)], got)
+check(named["two_example_com"]["enabled"] == "0", "two: an unknown restriction disables the service")
+raw = named["raw_example_com"]
+check(raw["mode"] == "passthrough" and raw["trusted_network"] == ["198.51.100.7"] and raw["enabled"] == "1", raw)
+users = [o["values"] for o in plan if o.get("type") == "user"]
+check(len(users) == 2 and all(u["enabled"] == "0" and "password_hash" not in u for u in users), users)
+servers = {o["values"]["name"]: o["values"] for o in plan if o.get("type") == "server"}
+check(servers["a"]["tls"] == "1" and servers["b"]["backup"] == "1" and "tls" not in servers["d"], servers)
+pem = next(o for o in ops("default") if o.get("path") == nas["certificate"])
+check(pem["mode"] == "0600" and pem["content"].count("-----BEGIN") == 2, "certificate file")
+check(any(o.get("name") == "haproxy" and o.get("action") == "disable" for o in ops("default")), "sample service")
+
+# LuCI must never answer on a port of the proxy, whether it is converted or not.
+for case, tls in (("default", 10443), ("declined", 10443), ("moved", 8883)):
+    http, https, lock = ports(case)
+    check(not http and https == [f"0.0.0.0:{tls}", f"[::]:{tls}"] and lock == f"22 {tls}", (case, http, https, lock))
+check(not any(o["config"] == "haproxy-advanced" for o in ops("declined")), "declined")
+EOF
+}
+
 run_convert_smoke() {
 	conv_dir="$1/convert"
 	mkdir -p "$conv_dir"
@@ -393,6 +565,7 @@ run_convert_smoke() {
 
 	run_negated_rule_smoke "$conv_dir"
 	run_blocklist_smoke "$conv_dir"
+	run_haproxy_smoke "$conv_dir"
 
 	# Hostile device names and PPPoE credentials are skipped, not passed through.
 	sed -e 's#<if>vtnet0</if>#<if>vtnet0;reboot</if>#' \
@@ -763,7 +936,7 @@ run_phase2_convert_smoke() {
 			miniupnpd-nftables; do
 			assert_contains "$out/packages.txt" "required|$pkg"
 		done
-		assert_contains "$out/packages.txt" 'recommended|haproxy'
+		assert_contains "$out/packages.txt" 'recommended|iperf3'
 		assert_not_contains "$out/packages.txt" 'required|haproxy'
 		assert_contains "$out/plan.json" '"ipset": "WEBSERVERS dest"'
 		assert_contains "$out/plan.json" '"reflection": "0"'

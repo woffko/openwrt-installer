@@ -19,6 +19,7 @@ MARKER="${OWRT_RESTORE_MARKER:-/usr/share/owrt-installer/import-packages-checked
 APK="${OWRT_RESTORE_APK:-apk}"
 REBOOT="${OWRT_RESTORE_REBOOT:-reboot}"
 CONSOLE="${OWRT_RESTORE_CONSOLE:-/dev/console}"
+INIT_DIR="${OWRT_RESTORE_INIT_DIR:-/etc/init.d}"
 
 LIST="$STATE_DIR/packages-installed.txt"
 PENDING="$STATE_DIR/packages-pending.txt"
@@ -115,6 +116,11 @@ if [ -n "$external" ] && ! apk_add "$external" --allow-untrusted; then
 	for file in $external; do
 		apk_add "$file" --allow-untrusted
 	done
+fi
+
+# The import turned the sample service of the haproxy package off.
+if [ -x "$INIT_DIR/haproxy-advanced" ] && [ -x "$INIT_DIR/haproxy" ]; then
+	"$INIT_DIR/haproxy" disable >> "$LOG" 2>&1
 fi
 
 left="$(missing_packages)"

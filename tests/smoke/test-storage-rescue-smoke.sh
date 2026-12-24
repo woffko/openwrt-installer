@@ -283,6 +283,9 @@ EOF
 	chmod 0600 "$root/etc/kea/kea-dhcp4.conf"
 	printf '%s\n' 'key fixture' > "$root/etc/openvpn/ovpns1/server.key"
 	chmod 0600 "$root/etc/openvpn/ovpns1/server.key"
+	mkdir -p "$root/etc/haproxy-advanced/certs"
+	printf '%s\n' 'certificate fixture' > "$root/etc/haproxy-advanced/certs/web.pem"
+	chmod 0600 "$root/etc/haproxy-advanced/certs/web.pem"
 	printf '%s\n' '#!/bin/sh' > "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
 	chmod 0755 "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
 	printf '%s\n' '#!/bin/sh' > "$root/etc/hotplug.d/iface/90-owrt-foreign-blocklists"
@@ -296,7 +299,10 @@ EOF
 	printf '%s\n' \
 		'/dev/testdisk1|vfat|kernel||512|32768' \
 		"/dev/testdisk2|ext4|rootfs|$root|33280|1048576" > "$partitions"
-	mkdir -p "$target/etc/rc.d" "$target/etc/config"
+	mkdir -p "$target/etc/rc.d" "$target/etc/config" "$target/etc/init.d"
+	: > "$target/etc/init.d/haproxy-advanced"
+	ln -s ../init.d/haproxy "$target/etc/rc.d/S99haproxy"
+	ln -s ../init.d/haproxy-advanced "$target/etc/rc.d/S99haproxy-advanced"
 	ln -s ../init.d/dnsmasq "$target/etc/rc.d/S19dnsmasq"
 	ln -s ../init.d/network "$target/etc/rc.d/S20network"
 	printf '%s\n' '# keep' > "$target/etc/sysupgrade.conf"
@@ -333,7 +339,7 @@ EOF
 		fail "a package that is installed now must not stay pending"
 
 	for name in etc/owrt-installer/foreign/applied etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea \
-		etc/hotplug.d/iface/90-owrt-foreign-blocklists; do
+		etc/hotplug.d/iface/90-owrt-foreign-blocklists etc/haproxy-advanced/certs/web.pem; do
 		cmp "$root/$name" "$target/$name" || fail "Safe Upgrade lost /$name"
 		[ "$(stat -c %a "$root/$name")" = "$(stat -c %a "$target/$name")" ] ||
 			fail "Safe Upgrade changed the mode of /$name"
@@ -344,6 +350,9 @@ EOF
 	[ ! -e "$target/etc/dropbear" ] || fail "config-only must not restore SSH keys"
 	[ ! -L "$target/etc/rc.d/S19dnsmasq" ] || fail "dnsmasq must stay disabled"
 	[ -L "$target/etc/rc.d/S20network" ] || fail "other services must stay enabled"
+	[ ! -L "$target/etc/rc.d/S99haproxy" ] || fail "the sample service of haproxy must stay disabled"
+	[ -L "$target/etc/rc.d/S99haproxy-advanced" ] || fail "HAProxy Advanced must stay enabled"
+	assert_contains "$target/etc/sysupgrade.conf" "/etc/haproxy-advanced/certs"
 	assert_contains "$target/etc/sysupgrade.conf" "/etc/owrt-installer/foreign/packages-installed.txt"
 	assert_contains "$target/etc/sysupgrade.conf" "/etc/hotplug.d/iface/90-owrt-foreign-kea"
 	assert_contains "$target/etc/sysupgrade.conf" "/etc/hotplug.d/iface/90-owrt-foreign-blocklists"

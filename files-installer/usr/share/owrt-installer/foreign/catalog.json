@@ -95,7 +95,7 @@
 		"microcode": { "packages": [ "amd64-microcode", "intel-microcode" ] },
 		"dmidecode": { "packages": [ "dmidecode" ] }
 	},
-	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns", "adblock", "banip", "ha", "ha-kea" ],
+	"bundle": [ "wireguard", "openvpn", "bonding", "ddns", "ddns-cloudflare", "upnp", "lldp", "iperf", "wol", "multiwan", "kea", "kea-luci", "unbound", "ipsec", "shaper", "snmp", "mdns", "adblock", "banip", "haproxy", "acme", "ha", "ha-kea" ],
 	"external": {
 		"mwan3": {
 			"repo": "dl12345/mwan3", "tag": "openwrt-25.12-beta",
@@ -164,13 +164,13 @@
 			"repo": "woffko/luci-app-haproxy-advanced", "tag": "v0.2.0",
 			"asset": "haproxy-advanced-0.2.0-r1.apk",
 			"sha256": "2d88a9596edc5ba008afa8c28ea451e66cafb7ca29854d93933d00f9789219e9",
-			"arch": "noarch", "status": "release"
+			"build": "release", "arch": "noarch", "license": "MIT", "status": "release"
 		},
 		"luci-app-haproxy-advanced": {
 			"repo": "woffko/luci-app-haproxy-advanced", "tag": "v0.2.0",
 			"asset": "luci-app-haproxy-advanced-0.2.0-r1.apk",
 			"sha256": "1df642320fabb9a73d992f54c8d89701155402a00129d0154765fb5c3f9477b3",
-			"arch": "noarch", "status": "release"
+			"build": "release", "arch": "noarch", "license": "MIT", "status": "release"
 		}
 	},
 	"core": {
@@ -208,7 +208,7 @@
 		"Tailscale": { "status": "package", "feature": "tailscale", "note": "Log in again; node keys are not migrated." },
 		"Telegraf": { "status": "package", "feature": "telegraf" },
 		"WireGuard": { "status": "converted", "feature": "wireguard" },
-		"acme": { "status": "package", "feature": "acme", "note": "Re-issue certificates; account keys are not migrated." },
+		"acme": { "status": "installed", "feature": "acme", "note": "Issue the certificates again under Services > ACME certificates; account keys and validation settings are not imported." },
 		"apcupsd": { "status": "package", "feature": "apcupsd" },
 		"arping": { "status": "package", "feature": "arping" },
 		"arpwatch": { "status": "package", "feature": "addrwatch" },
@@ -218,8 +218,8 @@
 		"darkstat": { "status": "package", "feature": "darkstat" },
 		"freeradius3": { "status": "package", "feature": "freeradius" },
 		"frr": { "status": "package", "feature": "frr" },
-		"haproxy": { "status": "package", "feature": "haproxy" },
-		"haproxy-devel": { "status": "package", "feature": "haproxy" },
+		"haproxy": { "status": "converted", "feature": "haproxy", "note": "HTTP and HTTPS frontends become services of HAProxy Advanced with their servers, certificates, and access rules; a service with a restriction that has no equivalent is created disabled. Passwords are not imported." },
+		"haproxy-devel": { "status": "converted", "feature": "haproxy", "note": "HTTP and HTTPS frontends become services of HAProxy Advanced with their servers, certificates, and access rules; a service with a restriction that has no equivalent is created disabled. Passwords are not imported." },
 		"iperf": { "status": "package", "feature": "iperf" },
 		"lldpd": { "status": "converted", "feature": "lldp" , "note": "Interfaces and protocols become lldpd settings." },
 		"mailreport": { "status": "none" },
@@ -259,7 +259,7 @@
 	},
 	"opnsense": {
 		"os-OPNProxy": { "status": "none" },
-		"os-acme-client": { "status": "package", "feature": "acme", "note": "Re-issue certificates; account keys are not migrated." },
+		"os-acme-client": { "status": "installed", "feature": "acme", "note": "Issue the certificates again under Services > ACME certificates; account keys and validation settings are not imported." },
 		"os-apcupsd": { "status": "package", "feature": "apcupsd" },
 		"os-beats": { "status": "none" },
 		"os-bind": { "status": "package", "feature": "bind" },

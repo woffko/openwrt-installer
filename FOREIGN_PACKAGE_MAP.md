@@ -25,7 +25,7 @@ Status values:
 
 Only the packages needed by converted settings, or by a feature with
 packages installed, are installed. The installer
-image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`, `adblock`, `banip`, `ha`, `ha-kea`.
+image carries an offline bundle for these features: `wireguard`, `openvpn`, `bonding`, `ddns`, `ddns-cloudflare`, `upnp`, `lldp`, `iperf`, `wol`, `multiwan`, `kea`, `kea-luci`, `unbound`, `ipsec`, `shaper`, `snmp`, `mdns`, `adblock`, `banip`, `haproxy`, `acme`, `ha`, `ha-kea`.
 The bundle consists of the official signed feed indexes and package files of
 the embedded OpenWrt release (`scripts/build-foreign-bundle.sh`), so apk
 verifies them with the OpenWrt release key of the installed system.
@@ -52,8 +52,8 @@ built with the files of `packages/external-patches/`.
 | `luci-app-cake-autorate-rs` | [woffko/cake-autorate-rs-owrt](https://github.com/woffko/cake-autorate-rs-owrt) | v1.0-rc27-r323-r131 | `luci-app-cake-autorate-rs-1.0_rc27-r131.apk` | rc | no |
 | `mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `mqtt-metrics_0.1.0-r10_x86_64.apk` | release | no |
 | `luci-app-mqtt-metrics` | [woffko/mqtt-base-owrt-rs](https://github.com/woffko/mqtt-base-owrt-rs) | v0.1.0 | `luci-app-mqtt-metrics_0.1.0-r8_all.apk` | release | no |
-| `haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `haproxy-advanced-0.2.0-r1.apk` | release | no |
-| `luci-app-haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `luci-app-haproxy-advanced-0.2.0-r1.apk` | release | no |
+| `haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `haproxy-advanced-0.2.0-r1.apk` | release | yes |
+| `luci-app-haproxy-advanced` | [woffko/luci-app-haproxy-advanced](https://github.com/woffko/luci-app-haproxy-advanced) | v0.2.0 | `luci-app-haproxy-advanced-0.2.0-r1.apk` | release | yes |
 
 ## Core features
 
@@ -79,7 +79,7 @@ Features that both products configure without an add-on package.
 
 | Package | Status | OpenWrt packages | Notes |
 | --- | --- | --- | --- |
-| `acme` | package recommended | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Re-issue certificates; account keys are not migrated. |
+| `acme` | packages installed | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Issue the certificates again under Services > ACME certificates; account keys and validation settings are not imported. |
 | `apcupsd` | package recommended | `apcupsd` |  |
 | `arping` | package recommended | `iputils-arping` |  |
 | `arpwatch` | package recommended | `addrwatch` |  |
@@ -94,8 +94,8 @@ Features that both products configure without an add-on package.
 | `freeradius3` | package recommended | `freeradius3` |  |
 | `frr` | package recommended | `frr`, `frr-zebra`, `frr-bgpd`, `frr-ospfd` |  |
 | `FTP_Client_Proxy` | built in |  | The fw4 conntrack helpers handle FTP. |
-| `haproxy` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) |  |
-| `haproxy-devel` | package recommended | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) |  |
+| `haproxy` | settings converted | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) | HTTP and HTTPS frontends become services of HAProxy Advanced with their servers, certificates, and access rules; a service with a restriction that has no equivalent is created disabled. Passwords are not imported. |
+| `haproxy-devel` | settings converted | `haproxy`, `haproxy-advanced` (external), `luci-app-haproxy-advanced` (external) | HTTP and HTTPS frontends become services of HAProxy Advanced with their servers, certificates, and access rules; a service with a restriction that has no equivalent is created disabled. Passwords are not imported. |
 | `iperf` | package recommended | `iperf3` |  |
 | `LADVD` | package recommended | `lldpd`, `luci-app-lldpd` |  |
 | `LCDproc` | package recommended | `lcdproc-server` |  |
@@ -151,7 +151,7 @@ Features that both products configure without an add-on package.
 
 | Package | Status | OpenWrt packages | Notes |
 | --- | --- | --- | --- |
-| `os-acme-client` | package recommended | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Re-issue certificates; account keys are not migrated. |
+| `os-acme-client` | packages installed | `acme-acmesh`, `acme-acmesh-dnsapi`, `luci-app-acme` | Issue the certificates again under Services > ACME certificates; account keys and validation settings are not imported. |
 | `os-apcupsd` | package recommended | `apcupsd` |  |
 | `os-beats` | no equivalent |  |  |
 | `os-bind` | package recommended | `bind-server` |  |
