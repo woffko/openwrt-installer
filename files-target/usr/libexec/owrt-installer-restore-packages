@@ -111,9 +111,14 @@ if [ -n "$external" ] && ! apk_add "$external" --allow-untrusted; then
 fi
 
 left="$(missing_packages)"
-for name in $left; do
-	grep -Fqx "$name" "$PENDING" 2>/dev/null || printf '%s\n' "$name" >> "$PENDING"
-done
+# Packages that an earlier attempt could not install stay listed until they are.
+[ -f "$PENDING" ] || : > "$PENDING"
+still_pending="$(while read -r name; do
+	valid_name "$name" || continue
+	"$APK" info -e "$name" >/dev/null 2>&1 < /dev/null || printf '%s\n' "$name"
+done < "$PENDING")"
+printf '%s\n' "$still_pending" "$left" | sed '/^$/d' | sort -u > "$PENDING"
+chmod 0600 "$PENDING"
 [ -z "$left" ] || say "not installed: $(printf '%s' "$left" | tr '\n' ' '); see $LOG"
 
 # Without the marker the next boot would try again; never restart in that case.

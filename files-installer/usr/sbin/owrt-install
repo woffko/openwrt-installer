@@ -212,6 +212,8 @@ STORAGE_RESCUE_UNPACKED_SIZE=0
 STORAGE_RESCUE_SKIPPED=0
 STORAGE_RESCUE_PACKAGE_COUNT=0
 STORAGE_RESCUE_PACKAGE_LIST=""
+STORAGE_RESCUE_FOREIGN_DIR=""
+STORAGE_FOREIGN_STATE_FILES="applied mapping.txt packages-installed.txt packages-pending.txt report.txt"
 RESCUE_EXISTING=0
 SAFE_UPGRADE_EXISTING=0
 RESCUE_SCOPE_REQUEST=""
@@ -1995,6 +1997,7 @@ reset_rescue_metadata() {
 	STORAGE_RESCUE_SKIPPED=0
 	STORAGE_RESCUE_PACKAGE_COUNT=0
 	STORAGE_RESCUE_PACKAGE_LIST=""
+	STORAGE_RESCUE_FOREIGN_DIR=""
 }
 
 select_rescue_scope() {
@@ -2072,8 +2075,11 @@ prepare_interactive_rescue() {
 			NETWORK_SOURCE="wizard"
 			SKIP_NETWORK=0
 		fi
+		rescue_foreign_note=""
+		[ -z "$STORAGE_RESCUE_FOREIGN_DIR" ] ||
+			rescue_foreign_note=" The files of the earlier pfSense/OPNsense import are kept; the first boot installs its packages again and restarts once."
 		ui_notice "Rescue ready" \
-			"Validated RAM snapshot from OpenWrt $STORAGE_RESCUE_SOURCE_VERSION: $CONFIG_IMPORT_MEMBER_COUNT members, $(bytes_as_mib "$CONFIG_IMPORT_COMPRESSED_SIZE"), SHA-256 $CONFIG_IMPORT_SHA256. Package inventory: $STORAGE_RESCUE_PACKAGE_COUNT names. Skipped links or special/installer-owned entries: $STORAGE_RESCUE_SKIPPED."
+			"Validated RAM snapshot from OpenWrt $STORAGE_RESCUE_SOURCE_VERSION: $CONFIG_IMPORT_MEMBER_COUNT members, $(bytes_as_mib "$CONFIG_IMPORT_COMPRESSED_SIZE"), SHA-256 $CONFIG_IMPORT_SHA256. Package inventory: $STORAGE_RESCUE_PACKAGE_COUNT names. Skipped links or special/installer-owned entries: $STORAGE_RESCUE_SKIPPED.$rescue_foreign_note"
 		return 0
 	done
 }
@@ -3405,6 +3411,7 @@ write_installed_config() {
 	run_or_die "Could not mount $rootpart at $TARGET_MOUNT" mount "$rootpart" "$TARGET_MOUNT"
 	TARGET_MOUNTED=1
 	config_import_apply_to_target "$TARGET_MOUNT"
+	storage_apply_foreign_files "$TARGET_MOUNT"
 	foreign_import_apply_to_target "$TARGET_MOUNT"
 	write_storage_target_config "$TARGET_MOUNT" "$target"
 	install_target_upgrade_guard "$TARGET_MOUNT"

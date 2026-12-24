@@ -254,6 +254,71 @@ run_probe_rescue_smoke() {
 	assert_contains "$out_file" "full_rescue=ok policy=full"
 }
 
+run_foreign_state_smoke() {
+	work_dir="$1/foreign-state"
+	root="$work_dir/existing"
+	target="$work_dir/target"
+	mkdir -p "$work_dir"
+	write_existing_openwrt "$root"
+	state="$root/etc/owrt-installer/foreign"
+	mkdir -p "$state" "$root/etc/kea" "$root/etc/unbound" "$root/etc/openvpn/ovpns1" \
+		"$root/etc/hotplug.d/iface" "$root/etc/init.d" "$root/etc/rc.d"
+	printf '%s\n' 'port igb0 eth0' > "$state/applied"
+	printf '%s\n' kea-dhcp4 unbound-daemon > "$state/packages-installed.txt"
+	printf '%s\n' '<pfsense/>' > "$state/source-config.xml"
+	printf '%s\n' '{ "Dhcp4": {} }' > "$root/etc/kea/kea-dhcp4.conf"
+	chmod 0600 "$root/etc/kea/kea-dhcp4.conf"
+	printf '%s\n' 'key fixture' > "$root/etc/openvpn/ovpns1/server.key"
+	chmod 0600 "$root/etc/openvpn/ovpns1/server.key"
+	printf '%s\n' '#!/bin/sh' > "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
+	chmod 0755 "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
+	printf '%s\n' 'outside' > "$work_dir/outside.conf"
+	ln -s "$work_dir/outside.conf" "$root/etc/unbound/unbound_srv.conf"
+	printf '%s\n' '#!/bin/sh' > "$root/etc/init.d/dnsmasq"
+	partitions="$work_dir/partitions.list"
+	printf '%s\n' \
+		'/dev/testdisk1|vfat|kernel||512|32768' \
+		"/dev/testdisk2|ext4|rootfs|$root|33280|1048576" > "$partitions"
+	mkdir -p "$target/etc/rc.d" "$target/etc/config"
+	ln -s ../init.d/dnsmasq "$target/etc/rc.d/S19dnsmasq"
+	ln -s ../init.d/network "$target/etc/rc.d/S20network"
+	printf '%s\n' '# keep' > "$target/etc/sysupgrade.conf"
+	out_file="$work_dir/run.out"
+
+	OWRT_INSTALL_TEST_SOURCE_ONLY=1 OWRT_STORAGE_TEST_MODE=1 \
+	OWRT_STORAGE_TEST_PARTITIONS_FILE="$partitions" OWRT_IMPORT_TEST_MODE=1 \
+	OWRT_IMPORT_TEST_MEM_AVAILABLE=1073741824 TMPDIR="$work_dir" UI_LIB="$UI_LIB" \
+	CONFIG_IMPORT_LIB="$IMPORT_LIB" STORAGE_LIB="$STORAGE_LIB" sh -eu -c '
+		. "$1"
+		INSTALL_LOG="$2/install.log"
+		TARGET=/dev/testdisk
+		storage_probe_existing_openwrt
+		storage_prepare_rescue_snapshot config-only
+		INSTALL_MODE=safe-upgrade
+		config_import_apply_to_target "$3"
+		storage_apply_foreign_files "$3"
+		cleanup
+	' sh "$INSTALLER" "$work_dir" "$target" > "$out_file" 2>&1 || {
+		sed -n '1,260p' "$out_file" >&2 || true
+		fail "Safe Upgrade of an imported system failed"
+	}
+
+	for name in etc/owrt-installer/foreign/applied etc/owrt-installer/foreign/packages-installed.txt \
+		etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea; do
+		cmp "$root/$name" "$target/$name" || fail "Safe Upgrade lost /$name"
+		[ "$(stat -c %a "$root/$name")" = "$(stat -c %a "$target/$name")" ] ||
+			fail "Safe Upgrade changed the mode of /$name"
+	done
+	[ ! -e "$target/etc/owrt-installer/foreign/source-config.xml" ] ||
+		fail "Safe Upgrade must not copy the source configuration"
+	[ ! -e "$target/etc/unbound/unbound_srv.conf" ] || fail "Safe Upgrade followed a symbolic link"
+	[ ! -e "$target/etc/dropbear" ] || fail "config-only must not restore SSH keys"
+	[ ! -L "$target/etc/rc.d/S19dnsmasq" ] || fail "dnsmasq must stay disabled"
+	[ -L "$target/etc/rc.d/S20network" ] || fail "other services must stay enabled"
+	assert_contains "$target/etc/sysupgrade.conf" "/etc/owrt-installer/foreign/packages-installed.txt"
+	assert_contains "$target/etc/sysupgrade.conf" "/etc/hotplug.d/iface/90-owrt-foreign-kea"
+}
+
 run_managed_layout_smoke() {
 	work_dir="$1/managed"
 	root="$work_dir/existing"
@@ -421,6 +486,7 @@ prepare_gpt_layout_fixture "$work_dir"
 run_layout_smoke "$work_dir"
 run_mbr_layout_smoke "$work_dir"
 run_probe_rescue_smoke "$work_dir"
+run_foreign_state_smoke "$work_dir"
 run_managed_layout_smoke "$work_dir"
 run_probe_rejection_smoke "$work_dir"
 run_read_only_probe_mount_smoke "$work_dir"

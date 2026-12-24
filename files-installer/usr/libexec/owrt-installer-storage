@@ -1094,6 +1094,83 @@ storage_collect_package_inventory() {
 	storage_is_nonnegative_integer "$STORAGE_RESCUE_PACKAGE_COUNT" || return 1
 }
 
+# Keep the files of an earlier pfSense/OPNsense import that are not UCI files.
+# Both rescue scopes drop /etc/owrt-installer, and config-only restores only
+# /etc/config. Without these files the first boot cannot install the packages
+# of the import again, and Kea, Unbound, and OpenVPN have no configuration.
+storage_collect_foreign_files() {
+	storage_foreign_output="$1"
+	storage_foreign_base="$(readlink -f "$STORAGE_PROBE_MOUNTDIR")" || return 1
+	[ -f "$storage_foreign_base/etc/owrt-installer/foreign/applied" ] || return 0
+	storage_foreign_list="$STORAGE_RESCUE_WORKDIR/foreign.list"
+	{
+		for storage_foreign_name in $STORAGE_FOREIGN_STATE_FILES; do
+			printf 'etc/owrt-installer/foreign/%s\n' "$storage_foreign_name"
+		done
+		printf '%s\n' etc/kea/kea-dhcp4.conf etc/unbound/unbound_srv.conf \
+			etc/avahi/avahi-daemon.conf etc/hotplug.d/iface/90-owrt-foreign-kea
+		if [ -d "$storage_foreign_base/etc/openvpn" ]; then
+			(cd "$storage_foreign_base" && find etc/openvpn -xdev -type f -print)
+		fi
+	} > "$storage_foreign_list" || return 1
+	storage_foreign_total=0
+	while IFS= read -r storage_foreign_name; do
+		case "$storage_foreign_name" in
+			*[!A-Za-z0-9._/-]*) continue ;;
+		esac
+		storage_foreign_path="$storage_foreign_base/$storage_foreign_name"
+		# The resolved path differs if any part of it is a symbolic link.
+		[ -f "$storage_foreign_path" ] || continue
+		[ "$(readlink -f "$storage_foreign_path")" = "$storage_foreign_path" ] || continue
+		storage_foreign_size="$(stat -c '%s' "$storage_foreign_path")" || return 1
+		storage_is_nonnegative_integer "$storage_foreign_size" || return 1
+		storage_foreign_total=$((storage_foreign_total + storage_foreign_size))
+		[ "$storage_foreign_total" -le "$CONFIG_IMPORT_MAX_MEMBER_BYTES" ] || return 1
+		mkdir -p "$storage_foreign_output/${storage_foreign_name%/*}" || return 1
+		cp -p "$storage_foreign_path" "$storage_foreign_output/$storage_foreign_name" || return 1
+	done < "$storage_foreign_list"
+	# With Unbound the import turns dnsmasq off; both would use the same port.
+	if [ -f "$storage_foreign_base/etc/init.d/dnsmasq" ]; then
+		set -- "$storage_foreign_base"/etc/rc.d/S??dnsmasq
+		[ -e "$1" ] || [ -L "$1" ] || : > "$storage_foreign_output/dnsmasq-disabled"
+	fi
+}
+
+storage_apply_foreign_files() {
+	storage_foreign_target="$1"
+	case "$INSTALL_MODE" in
+		rescue|safe-upgrade) ;;
+		*) return 0 ;;
+	esac
+	[ -n "$STORAGE_RESCUE_FOREIGN_DIR" ] && [ -d "$STORAGE_RESCUE_FOREIGN_DIR/etc" ] || return 0
+	storage_foreign_list="$STORAGE_RESCUE_FOREIGN_DIR/files.list"
+	(cd "$STORAGE_RESCUE_FOREIGN_DIR" && find etc -type f -print) > "$storage_foreign_list" ||
+		die "Could not list the files of the earlier import"
+	while IFS= read -r storage_foreign_name; do
+		storage_foreign_path="$storage_foreign_target/$storage_foreign_name"
+		mkdir -p "${storage_foreign_path%/*}" ||
+			die "Could not create the directory of /$storage_foreign_name"
+		rm -rf "$storage_foreign_path"
+		cp -p "$STORAGE_RESCUE_FOREIGN_DIR/$storage_foreign_name" "$storage_foreign_path" ||
+			die "Could not restore /$storage_foreign_name"
+	done < "$storage_foreign_list"
+	chmod 0700 "$storage_foreign_target/etc/owrt-installer/foreign" ||
+		die "Could not secure the restored import state"
+	if [ -e "$STORAGE_RESCUE_FOREIGN_DIR/dnsmasq-disabled" ]; then
+		rm -f "$storage_foreign_target"/etc/rc.d/[SK]??dnsmasq ||
+			die "Could not keep dnsmasq disabled"
+	fi
+	for storage_foreign_name in $STORAGE_FOREIGN_STATE_FILES; do
+		append_line_once "/etc/owrt-installer/foreign/$storage_foreign_name" \
+			"$storage_foreign_target/etc/sysupgrade.conf"
+	done
+	if [ -f "$storage_foreign_target/etc/hotplug.d/iface/90-owrt-foreign-kea" ]; then
+		append_line_once /etc/hotplug.d/iface/90-owrt-foreign-kea \
+			"$storage_foreign_target/etc/sysupgrade.conf"
+	fi
+	log "Kept the files of the earlier pfSense/OPNsense import; its packages are installed at the first boot"
+}
+
 storage_prepare_rescue_snapshot() {
 	storage_rescue_scope="$1"
 	STORAGE_ERROR=""
@@ -1133,6 +1210,19 @@ storage_prepare_rescue_snapshot() {
 		storage_unmount_probe
 		storage_clear_rescue_workspace
 		storage_set_error "Could not create the installed-package inventory."
+		return 1
+	}
+	STORAGE_RESCUE_FOREIGN_DIR=""
+	mkdir "$STORAGE_RESCUE_WORKDIR/foreign" || {
+		storage_unmount_probe
+		storage_clear_rescue_workspace
+		storage_set_error "Could not create the RAM rescue directory of the earlier import."
+		return 1
+	}
+	storage_collect_foreign_files "$STORAGE_RESCUE_WORKDIR/foreign" || {
+		storage_unmount_probe
+		storage_clear_rescue_workspace
+		storage_set_error "Could not copy the files of the earlier pfSense/OPNsense import into RAM."
 		return 1
 	}
 	storage_rescue_stage="$STORAGE_RESCUE_WORKDIR/stage"
@@ -1238,6 +1328,14 @@ storage_prepare_rescue_snapshot() {
 		storage_set_error "Could not secure the rescued package inventory."
 		return 1
 	}
+	if [ -d "$STORAGE_RESCUE_WORKDIR/foreign/etc" ]; then
+		STORAGE_RESCUE_FOREIGN_DIR="$CONFIG_IMPORT_WORKDIR/foreign-files"
+		cp -a "$STORAGE_RESCUE_WORKDIR/foreign" "$STORAGE_RESCUE_FOREIGN_DIR" || {
+			storage_clear_rescue_workspace
+			storage_set_error "Could not retain the files of the earlier import in RAM."
+			return 1
+		}
+	fi
 	CONFIG_IMPORT_SOURCE_LABEL="Existing OpenWrt $STORAGE_EXISTING_VERSION on $STORAGE_EXISTING_ROOT_PART"
 	STORAGE_RESCUE_SCOPE="$storage_rescue_scope"
 	STORAGE_RESCUE_SOURCE_VERSION="$STORAGE_EXISTING_VERSION"
