@@ -16,11 +16,18 @@ can instead stage and validate a local custom OpenWrt build in RAM.
 
 Repository: <https://github.com/woffko/openwrt-installer>
 
-Current prerelease: [v1.0-beta.1](https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.1).
-This beta has passed the automated QEMU matrix and an interactive VMware boot
-and navigation check. It has not yet passed the project schema 4 physical
-SATA/NVMe storage and recovery gate, so it is not a bare-metal storage
-certification.
+Current prerelease: [v1.0-beta.3](https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.3)
+([release notes](docs/releases/v1.0-beta.3.md)).
+
+| Test status of v1.0-beta.3 | |
+| --- | --- |
+| Installation on a physical x86 machine | done by the project owner; the exact build and hardware are not recorded |
+| pfSense or OPNsense import on a physical machine | **not tested**, only in virtual machines |
+| Upgrades, rescue, and power cycle on a physical machine | **not tested**, only in virtual machines |
+| Automated QEMU matrix | passed |
+
+There is no schema 4 hardware report for this build, so it is not a bare-metal
+storage certification.
 
 This is an MVP. It supports one LAN interface, one WAN interface, DHCP on LAN,
 DHCP/DHCPv6 clients on WAN, firewall forwarding from LAN to WAN, NAT, SSH, and
@@ -256,7 +263,9 @@ Use `--config-import-policy full` only for a trusted complete backup. Use
 ### Import pfSense or OPNsense configuration
 
 The installer converts a pfSense or OPNsense configuration to OpenWrt and
-applies it on first boot. There are two sources:
+applies it on first boot. This has been tested only in virtual machines, not
+yet on a physical one: keep the old firewall's disk or a full backup until the
+new system works. There are two sources:
 
 - **The old firewall's own disk.** When OpenWrt replaces pfSense or OPNsense
   on the same machine, the installer finds the installed firewall on the
@@ -669,9 +678,9 @@ failed its VMware cursor test and has been replaced by the kernel multiplexer.
 The replacement path passed the automated QEMU USB, PS/2, absolute-tablet,
 crash, cleanup, and fallback matrix, its VMware cursor test on 2026-08-14, and
 a real-machine mouse check for `v1.0-alpha.10`. The mode remains experimental.
-`v1.0-beta.1` is published for broader VM and hardware evaluation, while its
-separate schema 4 physical SATA/NVMe storage and recovery acceptance remains
-pending.
+`v1.0-beta.3` is published for broader VM and hardware evaluation. The project
+owner has tested the installation on a physical machine, but the schema 4
+physical SATA/NVMe storage and recovery acceptance remains pending.
 
 For bare-metal validation, highlight **OpenWrt x86 Installer**, press `e`, and
 append `owrt.hardware-test=1` to its `linux` line before booting with Ctrl+X or

@@ -45,11 +45,11 @@ Record date: 2026-08-22.
 
 ## Beta.1 Storage Profiles And Upgrade Safety
 
-- Current prerelease: `v1.0-beta.1`,
+- Prerelease of this iteration: `v1.0-beta.1`,
   `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.1`.
 - Frozen `v1.0-alpha.11` is preserved unchanged as an unpublished
   candidate of the first storage/rescue iteration.
-- Current release runtime: `v1.0-beta.1`. It is published as a VM/QEMU-validated
+- Release runtime: `v1.0-beta.1`. It is published as a VM/QEMU-validated
   beta without any claim of passing the physical schema 4 storage gate.
 - Recommended `compatible` preserves payload p1/p2, creates ext4 p3 on 80%
   of the remainder and leaves 20% unallocated SSD reserve. `expanded`, `fill` and
@@ -93,9 +93,13 @@ Record date: 2026-08-22.
 - Git remote: `origin https://github.com/woffko/openwrt-installer.git`.
 - Main branch: `main`.
 - Current commit: see `git log -1 --oneline`.
-- Last published release: `v1.0-beta.1`.
-- Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.1`.
-- Current release runtime: `v1.0-beta.1`; physical schema 4 gate is not closed yet.
+- Last published release: `v1.0-beta.3` (2026-12-24), with OpenWrt 25.12.7 and
+  the pfSense/OPNsense import. Notes: `docs/releases/v1.0-beta.3.md`.
+- Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.3`.
+- Physical status: the owner has tested the installation, and only that, on a
+  physical x86 machine; the exact build and hardware are not recorded. The pfSense/OPNsense import, upgrades, rescue, and
+  power cycle have not been tested on hardware, and the physical schema 4 gate
+  is not closed yet.
 - Current local checksums are always read from `output/sha256sums.txt`;
   they are not pinned in tracked documentation until an immutable candidate freeze.
 - The `v1.0-alpha.9` candidate and its metadata are preserved as historical and are not

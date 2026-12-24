@@ -1,7 +1,9 @@
 # Foreign Firewall Configuration Import Plan
 
-Status: phase 0 complete; phase 1 implemented and accepted in the QEMU lab
-on 2026-11-18. Phases 2 and 3 are planned.
+Status (2026-12-24): phases 0 to 3 (items 3.0-3.8) implemented and accepted
+in the QEMU lab, and published in `v1.0-beta.3`. Item 3.9 (CARP clusters) is
+not implemented. **The import has not been tested on a physical machine.** The
+hardware test so far covers the installation only.
 
 Date: 2026-11-18.
 
@@ -1148,6 +1150,19 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
 | `config-only` Safe Upgrade of the migrated router | boots; the README reinstall commands restored 72 of 72 packages; the Kea and Unbound files are lost by design, so DHCP and DNS stay down |
 | Fixes, ISO of `48ad33b`: run A again, then sysupgrade with the 25.12.7 target image and the README reinstall commands | fw4 skips no section and has one no-NAT rule per uplink; the hotplug script, the keys of the imported user, and the import report are kept; Kea, Unbound, mwan3, strongSwan, SNMP, and LLDP start without manual steps |
 | IPsec no-NAT, on the migrated router | list form: traffic to the remote subnet is translated to the uplink address; one value per section: source address kept |
+
+**Release and hardware status (2026-12-24)**
+
+- Published as the prerelease `v1.0-beta.3` at the owner's decision, with
+  candidate metadata frozen for the ISO of `51b7c49` (`make smoke`, `make
+  iso-smoke`, `make storage-device-qemu-smoke`, and checksums passed).
+- Hardware: the owner has tested the installation on a physical x86 machine
+  without importing a pfSense or OPNsense configuration. The exact build and
+  hardware are not recorded.
+- Not tested on hardware: reading the configuration from the disk of a real
+  firewall, the port mapping with real network cards, the converted services,
+  upgrades, rescue, and power cycle. No schema 4 report exists, so `make
+  release-gate` has not been run and is not claimed.
 
 **3.9 CARP and high availability (optional, 4-6 days)**
 

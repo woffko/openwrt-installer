@@ -5,6 +5,11 @@ profiles, installer-managed data partitions, the persistent sysupgrade guard,
 Hellforge Safe Upgrade, or existing-install rescue. QEMU evidence does not
 replace this procedure.
 
+Status on 2026-12-24: this procedure has not been completed. The owner has
+tested the installation on a physical x86 machine, but the upgrade, rescue, and
+power-cycle steps and the schema 4 report are missing. The candidate metadata of
+`v1.0-beta.3` was frozen for the prerelease before this test.
+
 ## Safety And Candidate Identity
 
 Use a disposable x86_64 machine, one non-essential SATA SSD, and one
