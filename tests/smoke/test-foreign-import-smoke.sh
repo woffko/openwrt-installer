@@ -119,6 +119,94 @@ check_mixed_a_mapping() {
 	assert_contains "$mapping_file" 'vmx0|opt4|eth1|52:54:00:0d:00:06|vmxnet3|inferred|'
 }
 
+# Rules that pfSense users write for guest networks ("everything except the
+# LAN"), block rules that cannot be converted, and an unusual host name.
+run_negated_rule_smoke() {
+	neg_dir="$1/negated"
+	mkdir -p "$neg_dir"
+	python3 -I - "$FIXTURES/pfsense-2.7.2-mixed-a.xml" "$neg_dir/config.xml" <<'EOF'
+import sys
+
+text = open(sys.argv[1]).read()
+
+
+def rule(name, kind, source, destination, family="inet", extra=""):
+    return (f"<rule><type>{kind}</type><ipprotocol>{family}</ipprotocol><descr>{name}</descr>"
+            f"<interface>opt5</interface><source>{source}</source>"
+            f"<destination>{destination}</destination>{extra}</rule>")
+
+
+net = "<network>opt5</network>"
+rules = "".join([
+    rule("not lan", "pass", net, "<network>lan</network><not></not>", "inet46"),
+    rule("not list", "pass", net, "<address>PRIVATE</address><not></not>"),
+    rule("not firewall", "pass", net, "<network>(self)</network><not></not>"),
+    rule("not one", "pass", net, "<address>192.0.2.9</address><not></not>"),
+    rule("spoofed", "block", net + "<not></not>", "<any></any>"),
+    rule("feed", "block", "<any></any>", "<address>FEED</address>"),
+    rule("feed off", "block", "<any></any>", "<address>FEED</address>", extra="<disabled></disabled>"),
+])
+aliases = ("<alias><name>PRIVATE</name><type>network</type><address>10.0.0.0/8 192.168.0.0/16</address></alias>"
+           "<alias><name>FEED</name><type>urltable</type><url>https://example.com/feed</url></alias>")
+forward = ("<rule><source><any></any></source><destination><address>10.10.10.9</address></destination>"
+           "<ipprotocol>inet</ipprotocol><protocol>any</protocol><target>192.168.1.50</target>"
+           "<interface>opt5</interface><descr>whole address</descr></rule>"
+           "<rule><source><any></any></source><destination><network>lanip</network><not></not><port>53</port></destination>"
+           "<ipprotocol>inet</ipprotocol><protocol>udp</protocol><target>192.168.1.50</target><local-port>53</local-port>"
+           "<interface>lan</interface><descr>dns redirect</descr></rule>")
+assert "<filter>" in text and "<nat>" in text and "</aliases>" in text
+text = text.replace("<filter>", "<filter>" + rules, 1).replace("<nat>", "<nat>" + forward, 1)
+text = text.replace("</aliases>", aliases + "</aliases>", 1)
+start = text.index("<hostname>") + len("<hostname>")
+text = text[:start] + "fw_primary" + text[text.index("</hostname>"):]
+open(sys.argv[2], "w").write(text)
+EOF
+	convert analyze --config "$neg_dir/config.xml" --inventory "$1/inventory.txt" --out "$neg_dir/out" ||
+		fail "Negated rule conversion failed"
+	assert_contains "$neg_dir/out/summary.txt" 'blocks_lost=1'
+	assert_contains "$neg_dir/out/report.txt" 'Rule "feed" on opt5 (blocks traffic): alias FEED is of an unsupported type.'
+	assert_contains "$neg_dir/out/report.txt" '1 rule(s) that block traffic could not be converted'
+	assert_contains "$neg_dir/out/report.txt" 'Hostname fw_primary is not valid on OpenWrt; fw-primary is used.'
+	python3 -I - "$neg_dir/out/plan.json" <<'EOF' || fail "Negated rules were converted wrongly"
+import json
+import sys
+
+ops = json.load(open(sys.argv[1]))["ops"]
+rules = [o["values"] for o in ops if o["config"] == "firewall" and o.get("type") == "rule"]
+redirects = {o["values"]["name"]: o["values"] for o in ops if o.get("type") == "redirect"}
+
+
+def parts(name):
+    found = [r for r in rules if r["name"] == name]
+    return ([r for r in found if r.get("dest")], [r for r in found if not r.get("dest")])
+
+
+def check(condition, what):
+    if not condition:
+        raise SystemExit(what)
+
+
+fwd, inp = parts("not lan")
+check(len(fwd) == len(inp) == 1, "not lan: one rule each for forwarding and input")
+check(all(r["dest_ip"] == ["!192.168.1.0/24"] and r["family"] == "ipv4" for r in fwd + inp), "not lan: subnet")
+check(fwd[0]["dest"] == "*", "not lan: destination zone")
+fwd, inp = parts("not list")
+check([r["ipset"] for r in fwd + inp] == ["!PRIVATE dest"] * 2, "not list: address set")
+check(not any("dest_ip" in r for r in fwd + inp), "not list: no plain addresses")
+# "Not this firewall" must never open the router itself.
+fwd, inp = parts("not firewall")
+check(len(fwd) == 1 and not inp, "not firewall: forwarding only")
+fwd, inp = parts("not one")
+check(len(fwd) == len(inp) == 1 and inp[0]["dest_ip"] == ["!192.0.2.9"], "not one: input")
+fwd, inp = parts("spoofed")
+check(fwd and inp and all(r["src_ip"] == ["!10.10.10.0/24"] and r["target"] == "DROP" for r in fwd + inp), "spoofed")
+whole = redirects["whole address"]
+check(whole["proto"] == "all" and whole["src_dip"] == "10.10.10.9", "whole address")
+check(not whole.get("src_dport") and not whole.get("dest_port"), "whole address: ports")
+check(redirects["dns redirect"]["src_dip"] == "!192.168.1.1", "dns redirect")
+EOF
+}
+
 run_convert_smoke() {
 	conv_dir="$1/convert"
 	mkdir -p "$conv_dir"
@@ -163,6 +251,8 @@ run_convert_smoke() {
 		--out "$conv_dir/duplicate" --map igb0=eth3 || fail "Duplicate conversion failed"
 	assert_contains "$conv_dir/duplicate/summary.txt" 'errors=1'
 	assert_contains "$conv_dir/duplicate/mapping.txt" '|unresolved|'
+
+	run_negated_rule_smoke "$conv_dir"
 
 	# Hostile device names and PPPoE credentials are skipped, not passed through.
 	sed -e 's#<if>vtnet0</if>#<if>vtnet0;reboot</if>#' \

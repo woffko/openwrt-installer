@@ -9,7 +9,7 @@
 'use strict';
 
 import {
-	is_ipv4, is_ipv6, ip2int, int2ip, netmask, network_of, in_subnet, valid_hostname, valid_domain, unique_ident
+	is_ipv4, is_ipv6, ip2int, int2ip, netmask, network_of, in_subnet, valid_hostname, valid_domain, unique_ident, san_name
 } from './util.uc';
 import * as fw from './fw.uc';
 import * as vpn from './vpn.uc';
@@ -730,6 +730,18 @@ function translate_system(ctx) {
 		sys.hostname = model.system.hostname;
 		ctx.conv(`Hostname ${model.system.hostname}.`);
 	}
+	else if (model.system.hostname) {
+		// pfSense accepts names such as "fw_primary".
+		let name = replace(replace(model.system.hostname, /[^A-Za-z0-9-]+/g, '-'), /^-+|-+$/g, '');
+
+		if (valid_hostname(name)) {
+			sys.hostname = name;
+			ctx.approx(`Hostname ${san_name(model.system.hostname)} is not valid on OpenWrt; ${name} is used.`);
+		}
+		else {
+			ctx.skip(`Hostname "${san_name(model.system.hostname)}" is not valid on OpenWrt; the default is kept.`);
+		}
+	}
 
 	if (model.system.timezone) {
 		let tz = ctx.opts.zoneinfo?.[model.system.timezone];
@@ -842,6 +854,9 @@ export function translate(model, mapping, opts) {
 	services.emit(ctx);
 	svc.emit(ctx);
 	fw.emit(ctx);
+
+	if (ctx.model.certificate_authorities)
+		ctx.skip(`Certificates: ${ctx.model.certificate_authorities} certificate authorities and their certificates are not imported, except those of a converted OpenVPN instance.`);
 	ipsec.emit_firewall(ctx);
 	mwan.emit(ctx);
 	shaper.emit(ctx);
@@ -874,6 +889,7 @@ export function translate(model, mapping, opts) {
 	return {
 		ops: ctx.ops,
 		report: ctx.rep,
+		blocks_lost: ctx.lost_blocks,
 		packages: resolve_packages(ctx),
 		backends: {
 			dhcp_source: ctx.model.dhcp_source, dhcp: ctx.dhcp_backend, luci_kea: ctx.luci_kea,

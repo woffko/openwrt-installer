@@ -159,6 +159,7 @@ foreign_import_read_summary() {
 			converted) FOREIGN_CONVERTED="$foreign_value" ;;
 			approximated) FOREIGN_APPROXIMATED="$foreign_value" ;;
 			skipped) FOREIGN_SKIPPED="$foreign_value" ;;
+			blocks_lost) FOREIGN_BLOCKS_LOST="$foreign_value" ;;
 			errors) FOREIGN_MAP_ERRORS="$foreign_value" ;;
 			first_error) FOREIGN_FIRST_ERROR="$foreign_value" ;;
 			packages_required) FOREIGN_PACKAGES_REQUIRED="$foreign_value" ;;
@@ -1231,8 +1232,10 @@ foreign_import_review_mapping() {
 
 foreign_import_ready_notice() {
 	foreign_ready_note=""
+	[ "${FOREIGN_BLOCKS_LOST:-0}" = "0" ] ||
+		foreign_ready_note=" $FOREIGN_BLOCKS_LOST firewall rules that block traffic could not be converted: read the report before the router is used."
 	! foreign_import_uses_unofficial ||
-		foreign_ready_note=" OpenWrt $PAYLOAD_VERSION is installed with unofficial packages; upgrade it later only with a newer release of this installer."
+		foreign_ready_note="$foreign_ready_note OpenWrt $PAYLOAD_VERSION is installed with unofficial packages; upgrade it later only with a newer release of this installer."
 	ui_notice "Configuration ready" "$(foreign_import_product_label) configuration from host ${FOREIGN_HOSTNAME:-unknown}: $FOREIGN_CONVERTED items converted, $FOREIGN_APPROXIMATED approximated, $FOREIGN_SKIPPED skipped. It is applied on first boot; the full report is saved to /etc/owrt-installer/foreign/report.txt. USB media is no longer mounted.$foreign_ready_note"
 }
 

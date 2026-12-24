@@ -99,6 +99,7 @@ function read_wireguard(root, model) {
 
 function read_certs(root, model) {
 	model.certs = {};
+	model.certificate_authorities = length(all(root, 'ca'));
 
 	for (let kind in [ 'ca', 'cert' ])
 		for (let c in all(root, kind)) {

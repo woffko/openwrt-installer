@@ -531,6 +531,7 @@ function read_backends(root, model) {
 			forward_tls: flag(u, 'forward_tls_upstream'),
 			regdhcp: flag(u, 'regdhcp'),
 			regdhcpstatic: flag(u, 'regdhcpstatic'),
+			custom: nonempty(b64_or_plain(txt(u, 'custom_options'))),
 		};
 	}
 	else if (model.product == 'opnsense' && flag(ub, 'enabled') && (txt(ub, 'port') ?? '53') == '53') {

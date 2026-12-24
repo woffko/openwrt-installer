@@ -417,43 +417,49 @@ function zone_for_iface(ctx, key) {
 	return (g && length(g)) ? g : null;
 }
 
+// "Not the LAN network": the zone cannot be negated, its IPv4 subnet can.
+function negated_net(ctx, e, res, family) {
+	let cidr = (e.not && res.zone && ctx.ifs[e.network] && family != 'inet6') ? iface_net(ctx, e.network) : null;
+
+	return cidr ? { ok: true, ips: [ cidr ] } : res;
+}
+
 function emit_rule(ctx, r, index) {
 	let label = `Rule "${rule_name(r)}" on ${join(',', r.interfaces)}`;
+
+	let blocks = r.action != 'pass';
+	let skip_rule = (reason) => {
+		if (blocks && r.enabled)
+			ctx.lost_blocks++;
+
+		ctx.skip(`${label}${blocks ? ' (blocks traffic)' : ''}: ${reason}.`);
+		return 'skipped';
+	};
 
 	if (r.associated_nat)
 		return 'associated';
 
-	if (r.floating && !r.quick) {
-		ctx.skip(`${label}: non-quick floating rules are not converted.`);
-		return 'skipped';
-	}
+	if (r.floating && !r.quick)
+		return skip_rule('non-quick floating rules are not converted');
 
-	if (r.floating && r.direction == 'out') {
-		ctx.skip(`${label}: outbound floating rules are not converted.`);
-		return 'skipped';
-	}
+	if (r.floating && r.direction == 'out')
+		return skip_rule('outbound floating rules are not converted');
 
 	let target = ACTIONS[r.action];
 
-	if (!target) {
-		ctx.skip(`${label}: action "${r.action}" is not supported.`);
-		return 'skipped';
-	}
+	if (!target)
+		return skip_rule(`action "${r.action}" is not supported`);
 
-	if (!exists(PROTOS, r.protocol)) {
-		ctx.skip(`${label}: protocol "${r.protocol}" is not supported.`);
-		return 'skipped';
-	}
+	if (!exists(PROTOS, r.protocol))
+		return skip_rule(`protocol "${r.protocol}" is not supported`);
 
 	let zones = [];
 
 	for (let i in r.interfaces) {
 		let z = zone_for_iface(ctx, i);
 
-		if (!z) {
-			ctx.skip(`${label}: interface ${i} was not converted.`);
-			return 'skipped';
-		}
+		if (!z)
+			return skip_rule(`interface ${i} was not converted`);
 
 		for (let x in z)
 			if (!(x in zones))
@@ -467,18 +473,17 @@ function emit_rule(ctx, r, index) {
 	let dst = resolve(ctx, r.destination, true, r.family);
 
 	for (let res in [ src, dst ])
-		if (!res.ok) {
-			ctx.skip(`${label}: ${res.reason}.`);
-			return 'skipped';
-		}
+		if (!res.ok)
+			return skip_rule(res.reason);
+
+	src = negated_net(ctx, r.source, src, r.family);
+	dst = negated_net(ctx, r.destination, dst, r.family);
 
 	let sp = ports_of(ctx, r.source.port);
 	let dp = ports_of(ctx, r.destination.port);
 
-	if (!sp.ok || !dp.ok) {
-		ctx.skip(`${label}: port alias could not be expanded.`);
-		return 'skipped';
-	}
+	if (!sp.ok || !dp.ok)
+		return skip_rule('port alias could not be expanded');
 
 	let notes = [];
 
@@ -513,17 +518,23 @@ function emit_rule(ctx, r, index) {
 	if (src.v6zone && !(r.source.network in r.interfaces) && r.family != 'inet46')
 		push(notes, `IPv6 source network ${r.source.network} is approximated by its zone`);
 
-	if ((r.source.not || r.destination.not) &&
-	    (length(src.ips ?? []) > 1 || length(dst.ips ?? []) > 1 || src.zone || dst.zone)) {
-		ctx.skip(`${label}: negated lists or networks are not supported.`);
-		return 'skipped';
-	}
+	// A negated list needs an address set, and a rule can use one set.
+	if ((r.source.not && (src.any || src.zone || (length(src.ips ?? []) > 1 && (!src.ipset || dst.ipset)))) ||
+	    (r.destination.not && (dst.any || dst.zone || (length(dst.ips ?? []) > 1 && !dst.ipset))))
+		return skip_rule('negated lists or networks are not supported');
 
 	let base = {
 		name: rule_name(r),
 		target,
 		family: FAMILY[r.family],
 	};
+
+	// "Not these IPv4 addresses" also matches all IPv6 traffic at the source.
+	// fw4 rules with IPv4 addresses match IPv4 only.
+	if (r.family == 'inet46' && ((r.source.not && src.ips) || (r.destination.not && dst.ips))) {
+		base.family = 'ipv4';
+		push(notes, 'only the IPv4 part is converted');
+	}
 
 	if (!r.enabled)
 		base.enabled = '0';
@@ -541,10 +552,8 @@ function emit_rule(ctx, r, index) {
 	if ((r.protocol == 'icmp' || r.protocol == 'ipv6-icmp') && length(r.icmptypes) && !('any' in r.icmptypes)) {
 		let types = map(r.icmptypes, (t) => ICMP_TYPES[t]);
 
-		if (null in types) {
-			ctx.skip(`${label}: ICMP type ${join(',', r.icmptypes)} is not supported.`);
-			return 'skipped';
-		}
+		if (null in types)
+			return skip_rule(`ICMP type ${join(',', r.icmptypes)} is not supported`);
 
 		base.icmp_type = types;
 	}
@@ -568,7 +577,7 @@ function emit_rule(ctx, r, index) {
 
 	for (let zone in zones) {
 		// Through the router.
-		if (!dst.only_self) {
+		if (!dst.only_self || r.destination.not) {
 			let fwd = { ...base, src: zone, dest: dst.zone ?? '*' };
 
 			if (dst.ips && !dst.zone) {
@@ -584,17 +593,19 @@ function emit_rule(ctx, r, index) {
 			count++;
 		}
 
-		// To the router itself.
-		if (dst.self || length(dst.router ?? []) > 0) {
+		// To the router itself. "Not X" includes the addresses of the router
+		// outside of X, but "not this firewall" has none.
+		if (r.destination.not ? length(dst.ips ?? []) > 0 : (dst.self || length(dst.router ?? []) > 0)) {
 			let inp = { ...base, src: zone };
 
-			if (dst.only_self && dst.ips)
+			if (r.destination.not && dst.ipset)
+				inp.ipset = `!${dst.ipset} dest`;
+			else if (r.destination.not)
+				inp.dest_ip = map(dst.ips, (x) => `!${x}`);
+			else if (dst.only_self && dst.ips)
 				inp.dest_ip = dst.ips;
 			else if (!dst.any && dst.router)
 				inp.dest_ip = dst.router;
-
-			if (r.destination.not && inp.dest_ip)
-				inp.dest_ip = map(inp.dest_ip, (x) => `!${x}`);
 
 			ctx.op('firewall', 'add', 'rule', inp);
 			count++;
@@ -671,6 +682,11 @@ function emit_outbound(ctx) {
 
 		if (!srcres.ok || !dstres.ok) {
 			ctx.skip(`${label}: ${srcres.reason ?? dstres.reason}.`);
+			continue;
+		}
+
+		if (r.destination.not && length(dstres.ips ?? []) != 1) {
+			ctx.skip(`${label}: negated lists or dynamic networks are not supported.`);
 			continue;
 		}
 
@@ -773,7 +789,7 @@ function emit_onetoone(ctx) {
 
 function emit_port_forwards(ctx) {
 	for (let pf in ctx.model.port_forwards) {
-		let label = `Port forward "${pf.descr || 'unnamed'}" ${pf.interface} ${pf.protocol}/${pf.destination.port ?? 'any'} -> ${pf.target}:${pf.target_port ?? pf.destination.port ?? ''}`;
+		let label = `Port forward "${pf.descr || 'unnamed'}" ${pf.interface} ${pf.protocol}/${pf.destination.port ?? 'any'} -> ${pf.target}${(pf.target_port ?? pf.destination.port) ? ':' + (pf.target_port ?? pf.destination.port) : ''}`;
 
 		if (!pf.enabled) {
 			ctx.skip(`${label}: disabled in the source configuration.`);
@@ -794,15 +810,18 @@ function emit_port_forwards(ctx) {
 
 		let protos = { tcp: [ 'tcp' ], udp: [ 'udp' ], 'tcp/udp': [ 'tcp', 'udp' ] }[pf.protocol];
 
-		if (!protos) {
+		// Every protocol to one address: a redirect without ports.
+		let whole = pf.protocol == 'any' && is_ipv4(pf.destination.address ?? '') && !pf.destination.not;
+
+		if (!protos && !whole) {
 			ctx.skip(`${label}: protocol ${pf.protocol} is not supported.`);
 			continue;
 		}
 
-		let dp = ports_of(ctx, pf.destination.port);
-		let tp = ports_of(ctx, pf.target_port);
+		let dp = whole ? { ok: true, ports: [] } : ports_of(ctx, pf.destination.port);
+		let tp = whole ? { ok: true } : ports_of(ctx, pf.target_port);
 
-		if (!dp.ok || !tp.ok || !dp.ports || length(dp.ports) != 1 || (tp.ports && length(tp.ports) != 1)) {
+		if (!whole && (!dp.ok || !tp.ok || !dp.ports || length(dp.ports) != 1 || (tp.ports && length(tp.ports) != 1))) {
 			ctx.skip(`${label}: only a single port or port range is supported.`);
 			continue;
 		}
@@ -821,8 +840,8 @@ function emit_port_forwards(ctx) {
 		}
 
 		let vals = {
-			name: san_name(pf.descr || `forward-${dp.ports[0]}`),
-			src: zone, proto: protos, src_dport: dp.ports[0], dest_ip: tgt,
+			name: san_name(pf.descr || `forward-${dp.ports[0] ?? 'all'}`),
+			src: zone, proto: protos ?? 'all', src_dport: dp.ports[0], dest_ip: tgt,
 			dest_port: tp.ports ? tp.ports[0] : dp.ports[0], target: 'DNAT', family: 'ipv4',
 		};
 
@@ -848,7 +867,21 @@ function emit_port_forwards(ctx) {
 			vals.src_ip = s.ips;
 		}
 
-		if (pf.destination.address && is_ipv4(pf.destination.address))
+		if (pf.destination.not) {
+			// Typical for DNS redirection: "every server except the router".
+			let own = match(pf.destination.network ?? '', /^(wan|lan|opt[0-9]+)ip$/);
+			let addr = own ? ctx.ifs[own[1]]?.ipv4?.address : pf.destination.address;
+
+			if (is_ipv4(addr ?? ''))
+				vals.src_dip = `!${addr}`;
+			else if (!pf.destination.network || pf.destination.network != '(self)') {
+				ctx.skip(`${label}: a negated destination other than one address is not supported.`);
+				continue;
+			}
+			else
+				approximate = true;
+		}
+		else if (pf.destination.address && is_ipv4(pf.destination.address))
 			vals.src_dip = pf.destination.address;
 		else if (!(pf.destination.any || match(pf.destination.network ?? '', /^(wan|lan|opt[0-9]+)ip$/)))
 			approximate = true;
@@ -985,8 +1018,13 @@ export function emit(ctx) {
 
 	let counts = { converted: 0, skipped: 0, associated: 0 };
 
+	ctx.lost_blocks = 0;
+
 	for (let i = 0; i < length(ctx.model.filter_rules); i++)
 		counts[emit_rule(ctx, ctx.model.filter_rules[i], i)]++;
+
+	if (ctx.lost_blocks)
+		ctx.skip(`${ctx.lost_blocks} rule(s) that block traffic could not be converted: that traffic may pass now. Check them in the firewall settings before the router is used.`);
 
 	if (counts.associated)
 		ctx.conv(`${counts.associated} filter rule(s) generated for port forwards are covered by the fw4 redirects.`);

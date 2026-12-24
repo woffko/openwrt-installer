@@ -266,6 +266,7 @@ function cmd_analyze(args) {
 		converted: length(rep.converted),
 		approximated: length(rep.approximated),
 		skipped: length(rep.skipped),
+		blocks_lost: result.blocks_lost ?? 0,
 		errors: length(mapping.errors),
 		first_error: mapping.errors[0] ?? '',
 		packages_required: length(pk.required),

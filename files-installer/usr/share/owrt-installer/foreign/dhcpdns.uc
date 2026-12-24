@@ -449,6 +449,9 @@ export function emit_dns_backend(ctx) {
 
 	ctx.op('unbound', 'first', 'unbound', main);
 
+	if (u.custom)
+		ctx.skip('The custom options of the DNS resolver (Unbound) are not converted; OpenWrt reads such options from /etc/unbound/unbound_srv.conf and unbound_ext.conf.');
+
 	let servers = filter(m.system.dns, (s) => is_ipv4(s) || is_ipv6(s));
 
 	if (u.forwarding && length(servers)) {

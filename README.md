@@ -55,7 +55,7 @@ names do not need to match names used by the live installer.
 | --- | --- |
 | Target system | OpenWrt `25.12.7` x86/64 (kernel `6.12.122`), ext4, BIOS and UEFI, LuCI with HTTPS, and the installer's `sysupgrade` guard |
 | Live installer | the wizard, storage and rescue tools, the pfSense/OPNsense converter, and read-only UFS and ZFS readers |
-| Offline package bundle | 221 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
+| Offline package bundle | 222 packages (20 MiB): official packages of the 25.12.7 feeds with their signed indexes, and the unofficial packages below. The installed system has a copy to install them again after an upgrade. They are installed only when an imported pfSense or OPNsense configuration needs them |
 
 Unofficial packages in the bundle: mwan3 `3.7_beta2-r6` and luci-app-mwan3
 `3.7_beta2-r3` (dl12345, with the patches in `packages/external-patches/`),
@@ -332,7 +332,8 @@ Converted on first boot:
 - DHCP and DNS (see below), static DHCP leases, DNS host and domain
   overrides;
 - firewall: one fw4 zone per interface, host/network aliases as fw4 ipsets,
-  port aliases expanded in rules, filter rules in source order, floating quick
+  port aliases expanded in rules, filter rules in source order, rules for
+  "everything except" a network or alias (their IPv4 part), floating quick
   rules, the anti-lockout rule, "block private networks", default deny, IPv4
   port forwards, hybrid/manual outbound NAT, and 1:1 NAT; NAT reflection
   follows the source;
@@ -412,7 +413,11 @@ Not converted and reported: CARP high availability settings, captive portal,
 schedules, IPv6 gateway groups, mobile IPsec clients, certificate and EAP
 authentication, route-based IPsec, shaper queues and per-host limiters,
 dynamic alias types (URL tables, GeoIP, host names), and the settings of
-recommended packages. Every converted, approximated, and skipped item is
+recommended packages, among them certificates outside of OpenVPN and the custom
+options of Unbound. A rule that uses a dynamic alias, such as the block lists
+of pfBlockerNG, is left out as well. **The traffic that such a rule blocked may
+pass on OpenWrt:** the installer shows the number of these rules, and the report
+names each of them. Every converted, approximated, and skipped item is
 listed in the review and saved to `/etc/owrt-installer/foreign/report.txt`
 together with the original configuration (`source-config.xml`, mode `0600`).
 

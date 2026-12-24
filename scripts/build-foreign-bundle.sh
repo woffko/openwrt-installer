@@ -124,11 +124,11 @@ print(" ".join(sorted(deps)))
 ' "$externals" "$catalog" "$name" > "$ext_deps_dir/$name"
 		ext_deps="$ext_deps $(cat "$ext_deps_dir/$name")"
 	done
-	packages="$(printf '%s %s\n' "$packages" "$ext_deps" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')"
 fi
+all_packages="$(printf '%s %s\n' "$packages" "$ext_deps" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')"
 
 index="$(available_packages_file)"
-for pkg in $packages; do
+for pkg in $all_packages; do
 	package_exists "$pkg" "$index" ||
 		die "Bundled package is unavailable for OpenWrt $OPENWRT_VERSION: $pkg"
 done
@@ -136,6 +136,26 @@ done
 log "Building offline package bundle for: $(printf '%s' "$features" | tr '\n' ' ')"
 rm -rf "$work"
 mkdir -p "$work/root" "$work/cache" "$work/fetch" "$keys_dir"
+
+# apk picks the provider of a virtual package (such as "ip") from what else it
+# installs: ip-full when an external package needs it, ip-tiny otherwise. So
+# the bundle is resolved for each feature alone, for all features, and for all
+# features with the external packages, and holds the files of every result.
+sets="$work/sets.txt"
+python3 -I - "$catalog" > "$sets" <<'EOF'
+import json
+import sys
+
+catalog = json.load(open(sys.argv[1]))
+for feature in catalog["bundle"]:
+    names = catalog["features"][feature]["packages"]
+    if names:
+        print(feature, *names)
+EOF
+{
+	printf 'official-features %s\n' "$packages"
+	printf 'all-features %s\n' "$all_packages"
+} >> "$sets"
 
 # Only the public OpenWrt release key is trusted here; the ImageBuilder's
 # local signing key pair is not used.
@@ -153,10 +173,13 @@ apk() {
 
 apk add --usermode --arch x86_64 --initdb >/dev/null
 apk update >/dev/null
-# shellcheck disable=SC2086 # Package names are single words.
-apk fetch --recursive --url --simulate $packages > "$work/urls.txt"
-# shellcheck disable=SC2086
-apk fetch --recursive --output "$work/fetch" $packages >/dev/null
+while read -r _ set_packages; do
+	# shellcheck disable=SC2086 # Package names are single words.
+	apk fetch --recursive --url --simulate $set_packages </dev/null >> "$work/urls.all"
+	# shellcheck disable=SC2086
+	apk fetch --recursive --output "$work/fetch" $set_packages </dev/null >/dev/null
+done < "$sets"
+sort -u "$work/urls.all" > "$work/urls.txt"
 
 rm -rf "$dest"
 mkdir -p "$dest"
@@ -203,16 +226,25 @@ rm -rf "$work/verify"
 mkdir -p "$work/verify"
 "$apk_bin" --root "$work/verify" --keys-dir "$keys_dir" --no-logfile \
 	--repositories-file /dev/null add --usermode --arch x86_64 --initdb >/dev/null
-# shellcheck disable=SC2086
-"$apk_bin" --root "$work/verify" --keys-dir "$keys_dir" --no-logfile \
-	--repositories-file /dev/null $repos --network=no --cache=no \
-	add --usermode --simulate $packages > "$work/verify.log" 2>&1 ||
-	die "The offline package bundle does not resolve: $(tail -n 3 "$work/verify.log")"
+# A simulation reads only the indexes, so the files are compared as well.
+find "$dest" -name '*.apk' -exec basename {} \; | sort > "$work/files.txt"
+while read -r set_name set_packages; do
+	# shellcheck disable=SC2086
+	"$apk_bin" --root "$work/verify" --keys-dir "$keys_dir" --no-logfile \
+		--repositories-file /dev/null $repos --network=no --cache=no \
+		add --usermode --simulate $set_packages > "$work/verify.log" 2>&1 </dev/null ||
+		die "The offline package bundle does not resolve for $set_name: $(tail -n 3 "$work/verify.log")"
+	sed -n 's/^([0-9]*\/[0-9]*) Installing \([^ ]*\) (\([^ ]*\))$/\1-\2.apk/p' "$work/verify.log" |
+		sort > "$work/needed.txt"
+	[ -s "$work/needed.txt" ] || die "Could not read the package list of $set_name"
+	missing="$(comm -13 "$work/files.txt" "$work/needed.txt" | tr '\n' ' ')"
+	[ -z "$missing" ] || die "The offline package bundle lacks files for $set_name: $missing"
+done < "$sets"
 if [ -n "$externals" ]; then
 	# shellcheck disable=SC2086
 	"$apk_bin" --root "$work/verify" --keys-dir "$keys_dir" --no-logfile \
 		--repositories-file /dev/null $repos --network=no --cache=no --allow-untrusted \
-		add --usermode --simulate $packages "$dest"/external/*.apk > "$work/verify-external.log" 2>&1 ||
+		add --usermode --simulate $all_packages "$dest"/external/*.apk > "$work/verify-external.log" 2>&1 ||
 		die "External packages do not resolve offline: $(tail -n 3 "$work/verify-external.log")"
 fi
 
@@ -221,7 +253,8 @@ fi
 	for feature in $features; do
 		printf 'feature=%s\n' "$feature"
 	done
-	# The wizard downloads the same packages when it installs a newer release.
+	# The wizard downloads these when it installs a newer official release. It
+	# installs no external packages there, so their dependencies are left out.
 	for pkg in $packages; do
 		printf 'package=%s\n' "$pkg"
 	done
