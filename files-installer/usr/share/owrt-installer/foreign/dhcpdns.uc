@@ -344,17 +344,35 @@ export function emit_kea(ctx) {
 		content: sprintf('%.J\n', conf), mode: '0644', subst: true });
 	ctx.op('kea', 'section', 'dhcp4', 'service', { disabled: '0' });
 	// Kea refuses to start while the interface of a subnet does not exist;
-	// at boot it starts before netifd has created bridges and VLANs.
+	// at boot it starts before netifd has created bridges and VLANs. It ends
+	// only seconds later, often after the last ifup event, so the script has
+	// to watch it instead of checking once.
 	push(ctx.ops, { config: 'file', op: 'file', path: '/etc/hotplug.d/iface/90-owrt-foreign-kea', mode: '0755',
 		content: join('\n', [
 			'#!/bin/sh',
 			'# Added by the pfSense/OPNsense configuration import. Kea refuses to start',
-			'# while the interface of a subnet does not exist yet; start it again once',
-			'# network interfaces come up.',
+			'# while the interface of a subnet does not exist yet, and it ends only after',
+			'# several seconds. Watch it after network interfaces come up and start it',
+			'# again until it keeps running.',
 			'[ "$ACTION" = ifup ] || exit 0',
-			'[ "$(uci -q get kea.dhcp4.disabled)" = 0 ] || exit 0',
-			'pidof kea-dhcp4 >/dev/null && exit 0',
-			'/etc/init.d/kea enabled && /etc/init.d/kea restart',
+			'(',
+			'	exec 9> /var/lock/owrt-foreign-kea.lock',
+			'	flock -n 9 || exit 0',
+			'	checks=0',
+			'	alive=0',
+			'	while [ "$checks" -lt 20 ] && [ "$alive" -lt 5 ]; do',
+			'		[ "$(uci -q get kea.dhcp4.disabled)" = 0 ] || exit 0',
+			'		/etc/init.d/kea enabled || exit 0',
+			'		if pidof kea-dhcp4 > /dev/null; then',
+			'			alive=$((alive + 1))',
+			'		else',
+			'			alive=0',
+			'			/etc/init.d/kea restart',
+			'		fi',
+			'		checks=$((checks + 1))',
+			'		sleep 3',
+			'	done',
+			') < /dev/null > /dev/null 2>&1 &',
 			'exit 0',
 			'',
 		]) });

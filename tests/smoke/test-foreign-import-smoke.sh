@@ -1031,6 +1031,51 @@ run_disk_smoke() {
 	assert_contains "$disk_dir/history.out" ', saved configuration config-1795000000.xml'
 }
 
+# Kea that starts before its VLAN exists still runs during the last ifup event
+# and ends a few seconds later. The hotplug script has to start it again.
+run_kea_hotplug_smoke() {
+	kh_dir="$2"
+	mkdir -p "$kh_dir/bin"
+	sed -e "s|/etc/init.d/kea|$kh_dir/bin/kea-init|g" -e "s|/var/lock/|$kh_dir/|g" "$1" > "$kh_dir/hotplug"
+	printf '#!/bin/sh\ncat "%s/disabled"\n' "$kh_dir" > "$kh_dir/bin/uci"
+	# The process seen first ends after two checks; a restarted one stays.
+	cat > "$kh_dir/bin/pidof" <<EOF
+#!/bin/sh
+echo check >> "$kh_dir/checks"
+[ -e "$kh_dir/restarted" ] || [ "\$(wc -l < "$kh_dir/checks")" -le 2 ]
+EOF
+	cat > "$kh_dir/bin/kea-init" <<EOF
+#!/bin/sh
+[ "\$1" = restart ] || exit 0
+echo restart >> "$kh_dir/restarts"
+: > "$kh_dir/restarted"
+EOF
+	printf '#!/bin/sh\nexit 0\n' > "$kh_dir/bin/sleep"
+	chmod +x "$kh_dir/bin/uci" "$kh_dir/bin/pidof" "$kh_dir/bin/kea-init" "$kh_dir/bin/sleep"
+	: > "$kh_dir/checks"
+	: > "$kh_dir/restarts"
+
+	printf '1\n' > "$kh_dir/disabled"
+	PATH="$kh_dir/bin:$PATH" ACTION=ifup sh "$kh_dir/hotplug"
+	printf '0\n' > "$kh_dir/disabled.new"
+	sleep 0.5
+	mv "$kh_dir/disabled.new" "$kh_dir/disabled"
+	PATH="$kh_dir/bin:$PATH" ACTION=ifdown sh "$kh_dir/hotplug"
+	sleep 0.5
+	[ ! -s "$kh_dir/checks" ] || fail "The Kea hotplug script must act only on ifup and an enabled Kea"
+
+	PATH="$kh_dir/bin:$PATH" ACTION=ifup sh "$kh_dir/hotplug"
+	kh_wait=0
+	while [ "$(wc -l < "$kh_dir/checks")" -lt 8 ] && [ "$kh_wait" -lt 100 ]; do
+		sleep 0.1
+		kh_wait=$((kh_wait + 1))
+	done
+	sleep 0.5
+	[ "$(cat "$kh_dir/restarts")" = restart ] ||
+		fail "The hotplug script must start Kea once after it ended"
+	[ "$(wc -l < "$kh_dir/checks")" -eq 8 ] || fail "The hotplug script must stop once Kea keeps running"
+}
+
 # Phase 3: virtual IPs and the four DHCP/DNS stacks on the mixed-c fixtures.
 run_phase3_dhcpdns_smoke() {
 	p3_dir="$1/phase3-dhcpdns"
@@ -1193,6 +1238,7 @@ EOF
 	[ "$(stat -c %a "$ap/root/etc/hotplug.d/iface/90-owrt-foreign-kea")" = "755" ] ||
 		fail "The Kea hotplug script must be executable"
 	assert_contains "$ap/root/etc/hotplug.d/iface/90-owrt-foreign-kea" '/etc/init.d/kea restart'
+	run_kea_hotplug_smoke "$ap/root/etc/hotplug.d/iface/90-owrt-foreign-kea" "$ap/kea-hotplug"
 	assert_contains "$ap/root/etc/unbound/unbound_srv.conf" 'local-data: "printer.lab.example. 300 IN A 192.168.1.60"'
 	assert_contains "$ap/root/etc/unbound/unbound_srv.conf" 'local-data: "nas.lab.example. 300 IN A 192.168.1.50"'
 	uci_show "$ap/root/etc/config" kea > "$ap/kea.out"
