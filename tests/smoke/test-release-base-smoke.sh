@@ -59,6 +59,11 @@ assert_contains "$HYBRID_BUILD" "grub2-mbr \"\$grub_pc_dir/boot_hybrid.img\""
 assert_contains "$PROJECT_DIR/scripts/build-installer.sh" "IMG_PART_DISKGUID=\$installer_diskguid"
 assert_contains "$PROJECT_DIR/scripts/build-installer.sh" 'die "The installer image has the same partition GUIDs as the target image"'
 assert_not_contains "$PROJECT_DIR/scripts/build-target.sh" "IMG_PART_"
+
+# The build scripts and the wizard each carry the version.
+wizard_version="$(sed -n 's/^INSTALLER_VERSION="\([^"]*\)"/\1/p' \
+	"$PROJECT_DIR/files-installer/usr/sbin/owrt-install" | head -n 1)"
+assert_contains "$PROJECT_DIR/scripts/common.sh" "INSTALLER_VERSION=\"\${INSTALLER_VERSION:-$wizard_version}\""
 assert_not_contains "$HYBRID_BUILD" "configfile (cd0)/boot/grub/grub.cfg"
 assert_not_contains "$HYBRID_BUILD" "configfile (hd0,msdos1)/boot/grub/grub.cfg"
 [ "$(sha256sum "$GRUB_FONT" | awk '{ print $1 }')" = \
