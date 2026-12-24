@@ -277,7 +277,7 @@ EOF
 	assert_contains "$bl_dir/full/report.txt" 'banIP has no feed for the address list(s) Talos.'
 	assert_contains "$bl_dir/full/report.txt" 'pfBlockerNG: settings converted'
 	assert_contains "$bl_dir/plain/report.txt" 'the configuration does not say which lists were used'
-	python3 -I - "$bl_dir/full/plan.json" "$bl_dir/plain/plan.json" <<'EOF' || fail "Block lists were converted wrongly"
+	python3 -I - "$bl_dir/full/plan.json" "$bl_dir/plain/plan.json" "$bl_dir/hotplug" <<'EOF' || fail "Block lists were converted wrongly"
 import json
 import sys
 
@@ -298,9 +298,52 @@ assert ban["ban_autodetect"] == "0" and len(ban["ban_ifv4"]) == len(ban["ban_dev
 assert files["/etc/adblock/adblock.allowlist"] == "allowed.example\nwww.ok.example\n", files
 assert files["/etc/adblock/adblock.blocklist"] == "tracker.example\n", files
 assert files["/etc/banip/banip.allowlist"] == "192.0.2.7/32\n", files
+assert files["/etc/crontabs/root"].splitlines() == ["17 4 * * * /etc/init.d/adblock reload",
+                                                    "47 4 * * * /etc/init.d/banip reload"], files
+open(sys.argv[3], "w").write(files["/etc/hotplug.d/iface/90-owrt-foreign-blocklists"])
 conf, files = load(sys.argv[2])
 assert "adblock" not in conf and "feodo" in conf["banip"]["ban_feed"], conf
+assert files["/etc/crontabs/root"] == "47 4 * * * /etc/init.d/banip reload\n", files
 EOF
+	run_blocklist_hotplug_smoke "$bl_dir/hotplug" "$bl_dir/hotplug-run"
+}
+
+# The lists are loaded again after an uplink comes up only while there are none.
+run_blocklist_hotplug_smoke() {
+	bh_dir="$2"
+	mkdir -p "$bh_dir/bin"
+	sed -e "s|/tmp/|$bh_dir/|g" -e "s|/etc/init.d/|$bh_dir/bin/|g" -e "s|/var/lock/|$bh_dir/|g" "$1" > "$bh_dir/hotplug"
+	mkdir -p "$bh_dir/adblock-backup" "$bh_dir/banIP-backup"
+	: > "$bh_dir/banIP-backup/banIP.feodo.v4.gz"
+	# The second download of adblock succeeds.
+	cat > "$bh_dir/bin/adblock" <<EOF
+#!/bin/sh
+[ "\$1" = reload ] || exit 0
+echo adblock >> "$bh_dir/reloads"
+[ "\$(grep -c adblock "$bh_dir/reloads")" -lt 2 ] || : > "$bh_dir/adblock-backup/adb_list.yoyo.gz"
+EOF
+	printf '#!/bin/sh\n[ "$1" = reload ] || exit 0\necho banip >> "%s/reloads"\n' "$bh_dir" > "$bh_dir/bin/banip"
+	printf '#!/bin/sh\necho 1\n' > "$bh_dir/bin/uci"
+	printf '#!/bin/sh\necho sleep >> "%s/sleeps"\n' "$bh_dir" > "$bh_dir/bin/sleep"
+	chmod +x "$bh_dir/bin/adblock" "$bh_dir/bin/banip" "$bh_dir/bin/uci" "$bh_dir/bin/sleep"
+	: > "$bh_dir/reloads"
+	: > "$bh_dir/sleeps"
+
+	PATH="$bh_dir/bin:$PATH" ACTION=ifdown INTERFACE=wan sh "$bh_dir/hotplug"
+	PATH="$bh_dir/bin:$PATH" ACTION=ifup INTERFACE=lan sh "$bh_dir/hotplug"
+	sleep 0.5
+	[ ! -s "$bh_dir/sleeps" ] || fail "The block list script must act only when an uplink comes up"
+
+	PATH="$bh_dir/bin:$PATH" ACTION=ifup INTERFACE=wan sh "$bh_dir/hotplug"
+	bh_wait=0
+	while [ "$(wc -l < "$bh_dir/sleeps")" -lt 3 ] && [ "$bh_wait" -lt 100 ]; do
+		sleep 0.1
+		bh_wait=$((bh_wait + 1))
+	done
+	sleep 0.5
+	[ "$(tr '\n' ' ' < "$bh_dir/reloads")" = 'adblock adblock ' ] ||
+		fail "The block list script must load a missing list again until it is there"
+	[ "$(wc -l < "$bh_dir/sleeps")" -eq 3 ] || fail "The block list script must stop once the lists are there"
 }
 
 run_convert_smoke() {
@@ -1287,11 +1330,84 @@ EOF
 }
 
 # Phase 3: virtual IPs and the four DHCP/DNS stacks on the mixed-c fixtures.
+# Several devices with one reserved address, and one device with two of them:
+# Kea and dnsmasq do not start with such entries as they are.
+run_shared_reservation_smoke() {
+	res_dir="$1/shared"
+	mkdir -p "$res_dir"
+	python3 -I - "$FIXTURES/pfsense-2.7.2-mixed-c.xml" "$res_dir/config.xml" <<'EOF'
+import sys
+
+text = open(sys.argv[1]).read()
+
+
+def lease(mac, ip, host):
+    return f"<staticmap><mac>{mac}</mac><ipaddr>{ip}</ipaddr><hostname>{host}</hostname></staticmap>"
+
+
+leases = (lease("52:54:00:aa:bb:11", "192.168.1.60", "laptop")
+          + lease("52:54:00:aa:bb:12", "192.168.1.60", "laptop-wifi")
+          + lease("52:54:00:aa:bb:11", "192.168.1.61", "laptop-old"))
+alias = ("<alias><name>BOTH</name><type>network</type><address>192.168.1.0/24 fd00:1::/64</address></alias>"
+         "<alias><name>ONLY6</name><type>network</type><address>fd00:2::/64</address></alias>")
+nat = "".join(f"<rule><source><network>{a}</network></source><destination><any></any></destination>"
+              f"<interface>wan</interface><descr>nat {a}</descr><target></target></rule>" for a in ("BOTH", "ONLY6"))
+start = text.index("<staticmap>")
+text = text[:start] + leases + text[start:]
+text = text.replace("</aliases>", alias + "</aliases>", 1)
+begin = text.index("<outbound>")
+end = text.index("</outbound>")
+text = text[:begin] + "<outbound><mode>hybrid</mode>" + nat + text[end:]
+open(sys.argv[2], "w").write(text)
+EOF
+	for stack in kea dnsmasq; do
+		convert analyze --config "$res_dir/config.xml" --inventory "$1/inventory.txt" --out "$res_dir/$stack" \
+			--dhcp "$stack" --dns dnsmasq || fail "Shared reservation conversion ($stack) failed"
+		assert_contains "$res_dir/$stack/report.txt" 'Outbound NAT "nat ONLY6" on wan: it has no IPv4 address'
+	done
+	assert_contains "$res_dir/kea/report.txt" 'Reservation 52:54:00:aa:bb:11 -> 192.168.1.61: this device already has 192.168.1.60'
+	assert_contains "$res_dir/dnsmasq/report.txt" 'Static lease 52:54:00:aa:bb:12 -> 192.168.1.60: shares one entry (laptop)'
+	python3 -I - "$res_dir" <<'EOF' || fail "Shared reservations were converted wrongly"
+import json
+import sys
+
+
+def ops(stack):
+    return json.load(open(f"{sys.argv[1]}/{stack}/plan.json"))["ops"]
+
+
+def check(condition, what):
+    if not condition:
+        raise SystemExit(what)
+
+
+conf = next(json.loads(o["content"]) for o in ops("kea") if o.get("path") == "/etc/kea/kea-dhcp4.conf")["Dhcp4"]
+check(conf["ip-reservations-unique"] is False, "kea: shared address")
+for subnet in conf["subnet4"]:
+    macs = [r["hw-address"] for r in subnet.get("reservations", [])]
+    check(len(macs) == len(set(macs)), "kea: repeated device")
+shared = [r["hw-address"] for s in conf["subnet4"] for r in s.get("reservations", []) if r["ip-address"] == "192.168.1.60"]
+check(shared == ["52:54:00:aa:bb:11", "52:54:00:aa:bb:12"], "kea: both devices")
+
+hosts = [o["values"] for o in ops("dnsmasq") if o["config"] == "dhcp" and o.get("type") == "host"]
+ips = [h["ip"] for h in hosts]
+check(len(ips) == len(set(ips)), "dnsmasq: repeated address")
+check(next(h for h in hosts if h["ip"] == "192.168.1.60")["mac"] == shared, "dnsmasq: both devices")
+names = [o["values"]["name"] for o in ops("dnsmasq") if o["config"] == "dhcp" and o.get("type") == "domain"]
+check(any(n.startswith("laptop-wifi") for n in names), "dnsmasq: name of the second device")
+
+for stack in ("kea", "dnsmasq"):
+    nat = [o["values"] for o in ops(stack) if o.get("type") == "nat"]
+    check([n["src_ip"] for n in nat if n["name"] == "nat BOTH"] == ["192.168.1.0/24"], "nat: IPv4 only")
+EOF
+}
+
 run_phase3_dhcpdns_smoke() {
 	p3_dir="$1/phase3-dhcpdns"
 	mkdir -p "$p3_dir"
 	write_inventory_c "$p3_dir/inventory.txt"
 	write_zoneinfo "$p3_dir/zoneinfo.uc"
+	run_shared_reservation_smoke "$p3_dir"
 
 	for product in pfsense-2.7.2 opnsense-26.7; do
 		for stack in default dnsmasq-dns dnsmasq-dhcp dnsmasq-both no-luci official; do

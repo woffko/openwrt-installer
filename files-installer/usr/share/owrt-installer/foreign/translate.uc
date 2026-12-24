@@ -623,6 +623,8 @@ function translate_dhcp(ctx) {
 		ctx.op('dhcp', 'section', k, 'dhcp', vals);
 	}
 
+	let hosts = {};
+
 	for (let l in ctx.model.static_leases) {
 		let label = `Static lease ${l.mac}${l.ip ? ' -> ' + l.ip : ''}`;
 
@@ -642,9 +644,34 @@ function translate_dhcp(ctx) {
 				vals.dns = '1';
 		}
 
-		ctx.op('dhcp', 'add', 'host', vals);
+		// dnsmasq does not start with two entries for one address, but one
+		// entry can name several devices, such as the wired and the wireless
+		// port of a laptop.
+		let first = hosts[l.ip];
+
+		if (first) {
+			if (!(l.mac in first.mac))
+				push(first.mac, l.mac);
+
+			if (vals.name && !first.name) {
+				first.name = vals.name;
+				first.dns = vals.dns;
+			}
+			else if (vals.dns && vals.name != first.name) {
+				ctx.op('dhcp', 'add', 'domain', { name: valid_domain(ctx.model.system.domain) ?
+					`${vals.name}.${ctx.model.system.domain}` : vals.name, ip: l.ip });
+			}
+
+			ctx.approx(`${label}: shares one entry${first.name ? ' (' + first.name + ')' : ''} with another device that has this address.`);
+			continue;
+		}
+
+		hosts[l.ip] = { ...vals, mac: [ l.mac ] };
 		ctx.conv(`${label}${vals.name ? ' (' + vals.name + ')' : ''}.`);
 	}
+
+	for (let ip, vals in hosts)
+		ctx.op('dhcp', 'add', 'host', { ...vals, mac: length(vals.mac) > 1 ? vals.mac : vals.mac[0] });
 }
 
 function translate_dns(ctx) {

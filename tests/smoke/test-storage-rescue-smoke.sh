@@ -285,6 +285,10 @@ EOF
 	chmod 0600 "$root/etc/openvpn/ovpns1/server.key"
 	printf '%s\n' '#!/bin/sh' > "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
 	chmod 0755 "$root/etc/hotplug.d/iface/90-owrt-foreign-kea"
+	printf '%s\n' '#!/bin/sh' > "$root/etc/hotplug.d/iface/90-owrt-foreign-blocklists"
+	chmod 0755 "$root/etc/hotplug.d/iface/90-owrt-foreign-blocklists"
+	mkdir -p "$root/etc/crontabs"
+	printf '%s\n' '17 4 * * * /etc/init.d/adblock reload' '0 5 * * * /root/own-job' > "$root/etc/crontabs/root"
 	printf '%s\n' 'outside' > "$work_dir/outside.conf"
 	ln -s "$work_dir/outside.conf" "$root/etc/unbound/unbound_srv.conf"
 	printf '%s\n' '#!/bin/sh' > "$root/etc/init.d/dnsmasq"
@@ -328,7 +332,8 @@ EOF
 	[ ! -s "$target/etc/owrt-installer/foreign/packages-pending.txt" ] ||
 		fail "a package that is installed now must not stay pending"
 
-	for name in etc/owrt-installer/foreign/applied etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea; do
+	for name in etc/owrt-installer/foreign/applied etc/kea/kea-dhcp4.conf etc/openvpn/ovpns1/server.key etc/hotplug.d/iface/90-owrt-foreign-kea \
+		etc/hotplug.d/iface/90-owrt-foreign-blocklists; do
 		cmp "$root/$name" "$target/$name" || fail "Safe Upgrade lost /$name"
 		[ "$(stat -c %a "$root/$name")" = "$(stat -c %a "$target/$name")" ] ||
 			fail "Safe Upgrade changed the mode of /$name"
@@ -341,6 +346,9 @@ EOF
 	[ -L "$target/etc/rc.d/S20network" ] || fail "other services must stay enabled"
 	assert_contains "$target/etc/sysupgrade.conf" "/etc/owrt-installer/foreign/packages-installed.txt"
 	assert_contains "$target/etc/sysupgrade.conf" "/etc/hotplug.d/iface/90-owrt-foreign-kea"
+	assert_contains "$target/etc/sysupgrade.conf" "/etc/hotplug.d/iface/90-owrt-foreign-blocklists"
+	[ "$(cat "$target/etc/crontabs/root")" = '17 4 * * * /etc/init.d/adblock reload' ] ||
+		fail "Safe Upgrade must keep the updates of the block lists and no other job"
 }
 
 run_managed_layout_smoke() {

@@ -37,7 +37,8 @@ const FILE_PATHS = [
 	/^\/etc\/kea\/kea-dhcp[46]\.conf$/,
 	/^\/etc\/unbound\/unbound_srv\.conf$/,
 	/^\/etc\/avahi\/avahi-daemon\.conf$/,
-	/^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-kea$/,
+	/^\/etc\/hotplug\.d\/iface\/90-owrt-foreign-(kea|blocklists)$/,
+	/^\/etc\/crontabs\/root$/,
 	/^\/etc\/adblock\/adblock\.(allowlist|blocklist)$/,
 	/^\/etc\/banip\/banip\.(allowlist|blocklist)$/,
 ];

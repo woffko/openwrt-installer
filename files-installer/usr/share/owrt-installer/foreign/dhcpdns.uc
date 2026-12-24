@@ -230,6 +230,7 @@ export function emit_kea(ctx) {
 	let id = 0;
 	let domain = valid_domain(m.system.domain) ? m.system.domain : null;
 	let lifetime = m.kea?.lifetime;
+	let shared = false;
 
 	ctx.reservation_names = [];
 
@@ -268,6 +269,7 @@ export function emit_kea(ctx) {
 		let net = network_of(i.ipv4.address, i.ipv4.prefix);
 		let bcast = net + (0xffffffff - prefix_mask(i.ipv4.prefix));
 		let res = [];
+		let seen = { mac: {}, ip: {} };
 
 		for (let r in s.reservations) {
 			let ip = r.ip ? ip2int(r.ip) : null;
@@ -276,6 +278,20 @@ export function emit_kea(ctx) {
 				ctx.skip(`Reservation ${r.mac}${r.ip ? ' -> ' + r.ip : ''}: no address in ${s.cidr}.`);
 				continue;
 			}
+
+			// Kea does not start with two reservations for one device in a subnet.
+			if (seen.mac[r.mac]) {
+				ctx.skip(`Reservation ${r.mac} -> ${r.ip}: this device already has ${seen.mac[r.mac]} in ${s.cidr}.`);
+				continue;
+			}
+
+			// Two devices with one address, such as the wired and the wireless
+			// port of a laptop, need the permission below.
+			if (seen.ip[r.ip])
+				shared = true;
+
+			seen.mac[r.mac] = r.ip;
+			seen.ip[r.ip] = true;
 
 			let e = { 'hw-address': r.mac, 'ip-address': r.ip };
 
@@ -344,6 +360,11 @@ export function emit_kea(ctx) {
 		],
 		'user-context': { 'owrt-installer': { generated: 'pfSense/OPNsense configuration import' } },
 	} };
+
+	if (shared) {
+		conf.Dhcp4['ip-reservations-unique'] = false;
+		ctx.conv('Kea: several devices may share one reserved address, as in the source.');
+	}
 
 	push(ctx.ops, { config: 'file', op: 'file', path: '/etc/kea/kea-dhcp4.conf',
 		content: sprintf('%.J\n', conf), mode: '0644', subst: true });

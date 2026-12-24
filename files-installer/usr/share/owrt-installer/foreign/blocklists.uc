@@ -282,6 +282,7 @@ function emit_ip(ctx, b) {
 	write_list(ctx, '/etc/banip/banip.allowlist', addresses(b.ip.allow));
 	write_list(ctx, '/etc/banip/banip.blocklist', addresses(b.ip.deny));
 	ctx.ip_blocklists = true;
+	ctx.ip_feeds = length(feeds) > 0;
 
 	let msg = `${b.source}: address blocking -> banIP on ${join(', ', uplinks)} with ${defaults ? 'the lists ' : ''}${join(', ', feeds) || 'your own list'}`;
 
@@ -295,6 +296,71 @@ function emit_ip(ctx, b) {
 
 	if (b.ip.other)
 		ctx.skip(`${b.source}: ${b.ip.other} address list(s) that create aliases or permit traffic are not converted.`);
+}
+
+// Neither package repeats a download that failed because the uplink was not up
+// yet: both count the empty result as loaded. pfBlockerNG also updated its
+// lists on a schedule, which these packages leave to cron.
+function emit_updates(ctx) {
+	let checks = [];
+	let jobs = [];
+
+	if (ctx.needed.adblock) {
+		push(checks, '\t\treload_if_empty adblock adblock.global.adb_enabled /tmp/adblock-backup/adb_list.');
+		push(jobs, '17 4 * * * /etc/init.d/adblock reload');
+	}
+
+	if (ctx.needed.banip && ctx.ip_feeds) {
+		push(checks, '\t\treload_if_empty banip banip.global.ban_enabled /tmp/banIP-backup/banIP.');
+		push(jobs, '47 4 * * * /etc/init.d/banip reload');
+	}
+
+	let uplinks = filter(ctx.uplinks, (k) => match(k, /^[A-Za-z0-9_]+$/));
+
+	if (!length(checks) || !length(uplinks))
+		return;
+
+	push(ctx.ops, { config: 'file', op: 'file', path: '/etc/crontabs/root', mode: '0600', append: true,
+		content: join('\n', jobs) + '\n' });
+	push(ctx.ops, { config: 'file', op: 'file', path: '/etc/hotplug.d/iface/90-owrt-foreign-blocklists', mode: '0755',
+		content: join('\n', [
+			'#!/bin/sh',
+			'# Added by the pfSense/OPNsense configuration import. adblock and banIP do',
+			'# not repeat a download that failed because the uplink came up late. Load',
+			'# the lists again after an uplink comes up if there is none yet.',
+			'[ "$ACTION" = ifup ] || exit 0',
+			`case " ${join(' ', uplinks)} " in`,
+			'	*" $INTERFACE "*) ;;',
+			'	*) exit 0 ;;',
+			'esac',
+			'',
+			'# SERVICE UCI-OPTION PREFIX: a loaded list leaves a file PREFIX*.gz.',
+			'reload_if_empty() {',
+			'	/etc/init.d/"$1" enabled || return 0',
+			'	[ "$(uci -q get "$2")" = 1 ] || return 0',
+			'	for list in "$3"*.gz; do',
+			'		[ -e "$list" ] && return 0',
+			'	done',
+			'	empty=1',
+			'	/etc/init.d/"$1" reload',
+			'}',
+			'',
+			'(',
+			'	exec 9> /var/lock/owrt-foreign-blocklists.lock',
+			'	flock -n 9 || exit 0',
+			'	tries=0',
+			'	while [ "$tries" -lt 5 ]; do',
+			'		sleep 60',
+			'		empty=0',
+			...checks,
+			'		[ "$empty" = 1 ] || exit 0',
+			'		tries=$((tries + 1))',
+			'	done',
+			') < /dev/null > /dev/null 2>&1 &',
+			'exit 0',
+			'',
+		]) });
+	ctx.conv('The block lists are updated every night, and after an uplink comes up if none could be loaded before.');
 }
 
 export function emit(ctx) {
@@ -311,6 +377,8 @@ export function emit(ctx) {
 
 	if (b.ip)
 		emit_ip(ctx, b);
+
+	emit_updates(ctx);
 
 	if (b.geoip)
 		ctx.skip(`${b.source}: blocking by country is not converted; banIP has the feed "country" for it.`);

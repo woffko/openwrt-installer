@@ -695,6 +695,16 @@ function emit_outbound(ctx) {
 			continue;
 		}
 
+		// The sections are for IPv4; an alias can hold addresses of both families.
+		for (let res in [ srcres, dstres ])
+			if (res.ips)
+				res.ips = filter(res.ips, (x) => is_ipv4(x) || is_cidr4(x));
+
+		if ((srcres.ips && !length(srcres.ips)) || (dstres.ips && !length(dstres.ips))) {
+			ctx.skip(`${label}: it has no IPv4 address; outbound NAT for IPv6 is not converted.`);
+			continue;
+		}
+
 		if (r.destination.not && length(dstres.ips ?? []) != 1) {
 			ctx.skip(`${label}: negated lists or dynamic networks are not supported.`);
 			continue;

@@ -354,8 +354,9 @@ Converted on first boot:
 - pfBlockerNG as adblock (DNS block lists, with Unbound or dnsmasq) and banIP
   (address block lists on every uplink), both from the official feeds: lists
   that these packages know, the block directions, and the user's own allowed
-  and blocked entries. The router downloads the lists itself. A pfSense backup
-  without package settings gets the default lists;
+  and blocked entries. The router downloads the lists itself, updates them
+  every night, and repeats a download that failed because the uplink came up
+  late. A pfSense backup without package settings gets the default lists;
 - SSH: administrator SSH keys are added to root; other administrator and
   shell users are created with their SSH keys and a LuCI login.
 
