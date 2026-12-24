@@ -55,6 +55,10 @@ assert_contains "$HYBRID_BUILD" "search --no-floppy --label OWRT_INSTALL --set=o
 	exit 1
 }
 assert_contains "$HYBRID_BUILD" "grub2-mbr \"\$grub_pc_dir/boot_hybrid.img\""
+# The raw installer image must not share its partition GUIDs with the target.
+assert_contains "$PROJECT_DIR/scripts/build-installer.sh" "IMG_PART_DISKGUID=\$installer_diskguid"
+assert_contains "$PROJECT_DIR/scripts/build-installer.sh" 'die "The installer image has the same partition GUIDs as the target image"'
+assert_not_contains "$PROJECT_DIR/scripts/build-target.sh" "IMG_PART_"
 assert_not_contains "$HYBRID_BUILD" "configfile (cd0)/boot/grub/grub.cfg"
 assert_not_contains "$HYBRID_BUILD" "configfile (hd0,msdos1)/boot/grub/grub.cfg"
 [ "$(sha256sum "$GRUB_FONT" | awk '{ print $1 }')" = \

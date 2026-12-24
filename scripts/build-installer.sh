@@ -76,15 +76,28 @@ packages="$(resolve_packages installer \
 	"$PROJECT_DIR/profiles/packages-installer.txt" \
 	"$PROJECT_DIR/profiles/optional-packages.txt")"
 
+# ImageBuilder derives the partition identifiers from its own version, so the
+# installer and the embedded target would share them. The installer would then
+# mount the root of an installed system of the same version instead of its own.
+installer_id="$(printf 'owrt-installer %s\n' "$OPENWRT_VERSION" | sha256sum | cut -c1-30)"
+installer_signature="$(printf '%s' "$installer_id" | cut -c1-8)"
+installer_diskguid="$(printf '%s' "$installer_id" |
+	sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{10})$/\1-\2-\3-\4-\500/')"
+
 log "Building live installer image"
 clean_imagebuilder_output
+# "make image" clears MAKEFLAGS for its nested call, so that call has to get the
+# identifiers itself.
 make -C "$IMAGEBUILDER_DIR" image \
+	MAKE="make IMG_PART_SIGNATURE=$installer_signature IMG_PART_DISKGUID=$installer_diskguid" \
 	PROFILE="$PROFILE" \
 	PACKAGES="$packages" \
 	FILES="$PROJECT_DIR/files-installer" \
 	ROOTFS_PARTSIZE="${INSTALLER_ROOTFS_PARTSIZE:-512}"
 
 artifact="$(find_imagebuilder_artifact)"
+[ "$(image_disk_guid "$artifact")" != "$(image_disk_guid "$target_image")" ] ||
+	die "The installer image has the same partition GUIDs as the target image"
 cp "$artifact" "$OUTPUT_DIR/openwrt-x86-64-installer.img.gz"
 log "Adding the $CONFIG_PARTITION_LABEL partition to the installer image"
 append_config_partition "$OUTPUT_DIR/openwrt-x86-64-installer.img.gz"

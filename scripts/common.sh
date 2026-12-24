@@ -244,6 +244,11 @@ find_imagebuilder_artifact() {
 	printf '%s\n' "$artifact"
 }
 
+# The disk GUID, 16 bytes at offset 56 of the GPT header, in raw byte order.
+image_disk_guid() {
+	gzip -dc "$1" 2>/dev/null | dd bs=1 skip=568 count=16 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+
 write_sidecar_checksum() {
 	file="$1"
 	dir="$(dirname "$file")"
