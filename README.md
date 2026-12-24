@@ -16,14 +16,14 @@ can instead stage and validate a local custom OpenWrt build in RAM.
 
 Repository: <https://github.com/woffko/openwrt-installer>
 
-Current prerelease: [v1.0-beta.3](https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.3)
-([release notes](docs/releases/v1.0-beta.3.md)).
+Current prerelease: [v1.0-beta.4](https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.4)
+([release notes](docs/releases/v1.0-beta.4.md)).
 
-| Test status of v1.0-beta.3 | |
+| Test status of v1.0-beta.4 | |
 | --- | --- |
-| Installation on a physical x86 machine | passed on one machine with a SATA SSD |
-| `sysupgrade`, Safe Upgrade, rescue, and power-off before the erase on that machine | passed; Safe Upgrade on the same SSD only |
-| pfSense import on that machine | installed with the right ports; DHCP (Kea) did not start, see below |
+| pfSense import with HAProxy and pfBlockerNG on a physical x86 machine with a SATA SSD | passed: installed, all packages present, LuCI reachable |
+| `sysupgrade` and Safe Upgrade of an imported system on that machine | passed with an earlier build of beta.4; 58 of 58 packages came back |
+| Installation, two `sysupgrade` cycles, rescue, and power-off before the erase on that machine | passed with v1.0-beta.3 |
 | OPNsense import on a physical machine, NVMe disks, traffic over real cables | **not tested**, only in virtual machines |
 | Automated QEMU matrix | passed |
 
@@ -31,18 +31,9 @@ There is no schema 4 hardware report for this build, so it is not a bare-metal
 storage certification. The single steps are listed in the
 [partial run on 2026-12-24](PHYSICAL_X86_STORAGE_RESCUE_TEST.md#partial-run-on-2026-12-24).
 
-Problems found in v1.0-beta.3 after its release. They are fixed on `main`, but
-not in a published build yet:
-
-- **The hybrid ISO does not start the installer when it is written directly to a
-  USB drive.** It works as a virtual CD. For a USB drive, write
-  `openwrt-x86-64-installer.img.gz` instead, but only if no disk of the machine
-  has OpenWrt 25.12.7 from this installer: that system would start instead.
-- **After an import with Kea, DHCP can stay down after a boot**, for example when
-  the WAN has no link, or when the LAN cable or switch comes up more than two
-  minutes after the router. `/etc/init.d/kea restart` starts it.
-- The menu does not offer the pfSense/OPNsense import when the target disk
-  already has OpenWrt.
+Do not use v1.0-beta.3 to replace a pfSense or OPNsense firewall: its import has
+errors that are fixed in v1.0-beta.4, one of them a security problem. They are
+listed in its [release notes](docs/releases/v1.0-beta.3.md#known-issues).
 
 This is an MVP. It supports one LAN interface, one WAN interface, DHCP on LAN,
 DHCP/DHCPv6 clients on WAN, firewall forwarding from LAN to WAN, NAT, SSH, and
@@ -731,8 +722,8 @@ failed its VMware cursor test and has been replaced by the kernel multiplexer.
 The replacement path passed the automated QEMU USB, PS/2, absolute-tablet,
 crash, cleanup, and fallback matrix, its VMware cursor test on 2026-08-14, and
 a real-machine mouse check for `v1.0-alpha.10`. The mode remains experimental.
-`v1.0-beta.3` is published for broader VM and hardware evaluation. Its SATA
-storage and recovery steps passed on one physical machine, but the schema 4
+`v1.0-beta.4` is published for broader VM and hardware evaluation. SATA storage,
+upgrade, and import steps passed on one physical machine, but the schema 4
 acceptance with NVMe and a mouse remains pending.
 
 For bare-metal validation, highlight **OpenWrt x86 Installer**, press `e`, and

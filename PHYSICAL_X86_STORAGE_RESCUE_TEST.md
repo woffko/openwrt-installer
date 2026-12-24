@@ -8,8 +8,8 @@ replace this procedure.
 Status on 2026-12-24: this procedure has not been completed. Its SATA steps were
 run on one machine (see [Partial run on 2026-12-24](#partial-run-on-2026-12-24)),
 but there was no NVMe disk, the mouse was not checked, and no schema 4 report
-exists. The candidate metadata of `v1.0-beta.3` was frozen for the prerelease
-before this test.
+exists. The candidate metadata of `v1.0-beta.3` and `v1.0-beta.4` was frozen for
+the prereleases without that report.
 
 ## Safety And Candidate Identity
 
@@ -220,6 +220,9 @@ does not satisfy the release gate.
 | Standard `sysupgrade` of the imported system | build of `99e42d7` | passed: settings, import report, and data kept; the added packages are gone, as documented |
 | Installer started from the raw image as a USB disk beside an installed system | build of `0f814b5` | passed |
 | pfSense import again, all fixes included | build of `0f814b5` | passed: Kea still runs and waits for a link four minutes after boot, no log flood, nothing pending |
+| Standard `sysupgrade` of the imported system | build of `d489409` | passed: the first boot installed 58 of 58 packages of the import without a network |
+| Safe Upgrade, `config-only`, of the imported system, on the same SSD | build of `d489409` | passed: 58 of 58 packages, no additional reboot |
+| pfSense import from a USB drive with HAProxy and pfBlockerNG (synthetic configuration) | `v1.0-beta.4` (`ecf0943`) | passed: 20 packages, nothing pending, HAProxy listens, LuCI answers on the port of the source, firewall check passed, `/mnt/data` mounted |
 
 The pfSense disk was made in a virtual machine whose ports had the MAC addresses
 of this machine, and was attached as a virtual USB disk. It is not the disk of a

@@ -1,9 +1,10 @@
 # Foreign Firewall Configuration Import Plan
 
 Status (2026-12-24): phases 0 to 3 (items 3.0-3.8) implemented and accepted
-in the QEMU lab, and published in `v1.0-beta.3`. Item 3.9 (CARP clusters) is
-not implemented. **The import has not been tested on a physical machine.** The
-hardware test so far covers the installation only.
+in the QEMU lab, and published in `v1.0-beta.3` and, with many corrections, in
+`v1.0-beta.4`. Item 3.9 (CARP clusters) is not implemented. pfSense imports ran on
+one physical machine without network cables; the OPNsense import has not been
+tested on hardware.
 
 Date: 2026-11-18.
 
@@ -23,8 +24,9 @@ OPTn, VLANs) without manual work wherever the evidence is strong enough.
 - Bit-exact firewall semantics. pfSense/OPNsense rules are first-match,
   per-ingress-interface rules; fw4 is zone based. Rules are converted
   conservatively and every approximation is reported.
-- Package-specific configuration (pfBlockerNG, Suricata, HAProxy, Squid,
-  captive portal, and similar) beyond a report entry.
+- Package-specific configuration (Suricata, Squid, captive portal, and similar)
+  beyond a report entry. HAProxy and pfBlockerNG of pfSense were on this list
+  first and are converted since `v1.0-beta.4`.
 - IPsec in the first phases.
 - Writing anything to the pfSense/OPNsense source disk.
 - Fetching configurations from a running firewall over the network.
@@ -1179,6 +1181,29 @@ probed by `lab/bin/phase3-verify.sh` (LAN client in a network namespace).
 - Not tested on hardware: the disk of a firewall that ran on the same machine,
   an OPNsense disk, and traffic through the converted services. No schema 4
   report exists, so `make release-gate` has not been run and is not claimed.
+
+**Corrections and additions in `v1.0-beta.4` (2026-12-24)**
+
+- Upgrades: the target image carries the offline bundle, and a boot service
+  installs the missing packages of an import again. Safe Upgrade and rescue
+  install them in the installer and keep the files of Kea, Unbound, Avahi,
+  OpenVPN, adblock, banIP, and HAProxy Advanced.
+- Unofficial packages are a choice of the user. With "yes" the embedded image is
+  installed, because these packages are made for its release.
+- Findings from real configurations: negated networks, aliases whose names start
+  with a digit, host names with an underscore, port forwards of all protocols,
+  and shared DHCP reservations were lost or kept the DHCP server from starting.
+  The bundle had no `ip-tiny`, which some imports need.
+- pfBlockerNG becomes adblock and banIP. HAProxy becomes HAProxy Advanced; what it
+  cannot express is never opened wider than in the source, and a service that
+  would be is created disabled.
+- Finding, security: LuCI stayed on port 443. A source with HAProxy on 443 and a
+  rule for it opened the web interface of the router to the Internet. LuCI now
+  uses the port of the source and never one of its reverse proxy.
+- Lab, `evidence/beta4/ecf0943/`: 17 of 17 requests through the imported HAProxy
+  (host names, paths, source addresses, client certificate) had the expected
+  result, before and after an upgrade the same settings and certificates were in
+  place, and with "no" the installation had only official packages.
 
 **3.9 CARP and high availability (optional, 4-6 days)**
 

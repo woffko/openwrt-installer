@@ -93,19 +93,16 @@ Record date: 2026-08-22.
 - Git remote: `origin https://github.com/woffko/openwrt-installer.git`.
 - Main branch: `main`.
 - Current commit: see `git log -1 --oneline`.
-- Last published release: `v1.0-beta.3` (2026-12-24), with OpenWrt 25.12.7 and
-  the pfSense/OPNsense import. Notes: `docs/releases/v1.0-beta.3.md`.
-- Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.3`.
-- Physical status: on 2026-12-24 the SATA steps of the schema 4 procedure and a
-  pfSense import ran on an ASRock Rack E3C226D2I; see the partial run in
-  `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`. NVMe, the mouse check, the OPNsense
-  import, and traffic over cables are missing, so the physical schema 4 gate is
-  not closed.
-- Fixed on `main` after `v1.0-beta.3`, not released: booting the hybrid ISO from
-  a USB drive, equal partition GUIDs of the raw installer image and the target,
-  the pfSense/OPNsense import for a disk with OpenWrt, and Kea after a boot
-  without a link. These change runtime paths, so the candidate metadata of
-  `v1.0-beta.3` no longer matches `main`.
+- Last published release: `v1.0-beta.4` (2026-12-24), with OpenWrt 25.12.7 and
+  the pfSense/OPNsense import. Notes: `docs/releases/v1.0-beta.4.md`.
+- Release URL: `https://github.com/woffko/openwrt-installer/releases/tag/v1.0-beta.4`.
+- Physical status: on 2026-12-24 the SATA steps of the schema 4 procedure and
+  pfSense imports ran on an ASRock Rack E3C226D2I, the last one with the
+  released build; see the partial run in `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`.
+  NVMe, the mouse check, the OPNsense import, and traffic over cables are
+  missing, so the physical schema 4 gate is not closed.
+- `v1.0-beta.3` has import errors, one of them a security problem. They are listed
+  in `docs/releases/v1.0-beta.3.md` and fixed in `v1.0-beta.4`.
 - Current local checksums are always read from `output/sha256sums.txt`;
   they are not pinned in tracked documentation until an immutable candidate freeze.
 - The `v1.0-alpha.9` candidate and its metadata are preserved as historical and are not

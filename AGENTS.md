@@ -21,9 +21,9 @@
 
 ## Current Artifacts
 
-- Current published prerelease: `v1.0-beta.3` (runtime commit `51b7c49`, metadata `release/v1.0-beta.3-candidate.env`). The previous one is `v1.0-beta.1`.
-- Current published release runtime: `v1.0-beta.3`, with embedded OpenWrt 25.12.7, the pfSense/OPNsense import with its offline package bundle, guarded `CUSTOM_BUILD`, corrected branding, negotiated GRUB graphics modes, and single-owner VGA/serial console arbitration. It is VM/QEMU validated, and its SATA steps and a pfSense import ran on one physical machine on 2026-12-24 (partial run in `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`).
-- Missing on hardware: NVMe, the mouse check, Safe Upgrade on a second disk, the OPNsense import, and traffic over cables. The physical schema 4 gate (SATA/NVMe compatible layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, pre-ERASE power cycle) remains pending and must not be represented as passed. `main` has runtime fixes after the frozen candidate of beta.3, so the gate can only be run for a new candidate.
+- Current published prerelease: `v1.0-beta.4` (runtime commit `ecf0943`, metadata `release/v1.0-beta.4-candidate.env`). The previous ones are `v1.0-beta.3` and `v1.0-beta.1`.
+- Current published release runtime: `v1.0-beta.4`, with embedded OpenWrt 25.12.7, the pfSense/OPNsense import (including HAProxy and pfBlockerNG of pfSense), the offline package bundle in the installer and in the upgrade image, and the choice about unofficial packages. It is VM/QEMU validated. On one physical machine with a SATA SSD the import ran with this build, and `sysupgrade` and Safe Upgrade with the earlier build `d489409` (partial run in `PHYSICAL_X86_STORAGE_RESCUE_TEST.md`).
+- Missing on hardware: NVMe (the owner has no such disk), the mouse check, Safe Upgrade on a second disk, the OPNsense import, and traffic over cables. The physical schema 4 gate (SATA/NVMe compatible layout, two-cycle standard sysupgrade, Safe Upgrade, rescue, pre-ERASE power cycle) remains pending and must not be represented as passed.
 - Current hybrid ISO: `output/openwrt-x86-64-installer-hybrid.iso`.
 - Read the current ISO checksum from `output/sha256sums.txt`; verify the published GitHub asset digest separately after upload.
 - Historical `v1.0-alpha.9` candidate metadata remains under `release/`; do not move it.
