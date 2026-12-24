@@ -240,6 +240,57 @@ run_line_menu_smoke() {
 	assert_contains "$out_file" "[1] First option"
 	assert_contains "$out_file" "[2] Second option"
 	assert_contains "$out_file" "selected=two"
+
+	# A stray Enter or a wrong number asks again; the end of the input fails.
+	line_menu_answer() {
+		OWRT_UI_MODE=line TERM=dumb sh -eu -c '
+			. "$1"
+			MENU_LIST="$2/menu"
+			die() { printf "died: %s\n" "$*"; exit 1; }
+			setup_ui
+			menu_reset
+			menu_add "one" "First option"
+			menu_add "two" "Second option"
+			select_from_menu "Pick value" "value"
+			printf "selected=%s\n" "$SELECTED_VALUE"
+		' sh "$UI_LIB" "$work_dir" > "$out_file.again" 2>&1
+	}
+	printf '\n9\n0\nx\n2\n' | line_menu_answer || fail "A stray Enter ended the menu"
+	assert_contains "$out_file.again" "Enter a number from 1 to 2."
+	assert_contains "$out_file.again" "selected=two"
+	if printf '\n7\n' | line_menu_answer; then
+		fail "A menu without an answer must fail"
+	fi
+	assert_contains "$out_file.again" "died: Invalid value selection"
+}
+
+# whiptail counts characters to size a message box; words that wrap early must
+# not push the last line out of the box.
+run_whiptail_long_notice_smoke() {
+	work_dir="$1"
+	if ! command -v script >/dev/null 2>&1 || ! command -v whiptail >/dev/null 2>&1 ||
+		! script -q -e -c true "$work_dir/whiptail-notice-probe.out" >/dev/null 2>&1; then
+		printf 'SKIP: script(1) or whiptail is unavailable; long notice smoke skipped.\n'
+		return 0
+	fi
+	for notice_cols in 80 128; do
+		harness="$work_dir/whiptail-notice.sh"
+		{
+			printf '%s\n' '#!/bin/sh' 'set -eu'
+			printf '. %s\n' "$(shell_quote "$UI_LIB")"
+			printf 'stty rows 48 cols %s\n' "$notice_cols"
+			printf '%s\n' 'setup_ui'
+			# shellcheck disable=SC2016
+			printf '%s\n' 'hash=90180134cfb85059f41bcda4395ce5571da47d96fc8f02c8caf52a9e6da1f9dc'
+			# shellcheck disable=SC2016
+			printf '%s\n' 'ui_notice "Long notice" "Validated RAM snapshot from OpenWrt 25.12.7: 38 members, 1 MiB, SHA-256 $hash. Package inventory: 368 names. Skipped links or special/installer-owned entries: 0. The files of the earlier pfSense/OPNsense import are kept, and its packages are installed LASTWORD."'
+			printf '%s\n' 'ui_leave'
+		} > "$harness"
+		( sleep 1; printf '\r'; sleep 1 ) |
+			OWRT_UI_MODE=whiptail TERM=xterm script -q -e -c "sh $harness" "$work_dir/whiptail-notice.out" >/dev/null 2>&1 ||
+			fail "Long whiptail notice failed at $notice_cols columns"
+		assert_contains "$work_dir/whiptail-notice.out" "LASTWORD"
+	done
 }
 
 run_ansi_stage_smoke() {
@@ -1045,6 +1096,7 @@ run_payload_title_smoke "$work_dir/payload-title.out"
 run_line_progress_stream_smoke "$work_dir" "$work_dir/line-progress.out"
 run_line_pppoe_wizard_smoke "$work_dir" "$work_dir/line-pppoe-wizard.out"
 run_whiptail_progress_stream_smoke "$work_dir" "$work_dir/whiptail-progress.out"
+run_whiptail_long_notice_smoke "$work_dir"
 run_line_menu_smoke "$work_dir" "$work_dir/line-menu.out"
 run_ansi_stage_smoke "$work_dir" "$log_file" "$work_dir/ansi-stage.out"
 run_ansi_menu_snapshot_smoke "$work_dir" "$work_dir/ansi-menu-snapshot.out" "$work_dir/ansi-menu-snapshot.clean"

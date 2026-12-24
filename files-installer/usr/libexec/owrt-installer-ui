@@ -296,6 +296,38 @@ ui_dialog_mouse_arg() {
 	[ "${OWRT_UI_NO_MOUSE:-0}" = "1" ] || printf '%s\n' "--mouse"
 }
 
+# An automatically sized dialog counts characters, not wrapped words, and cuts
+# off the last line of a long text. Wrap the text here, so the count is right.
+ui_dialog_text() {
+	ui_terminal_size
+	printf '%s\n' "$1" | awk -v width="$((UI_TERM_COLS - 6))" '
+		length($0) <= width { print; next }
+		{
+			line = ""
+			count = split($0, words, " ")
+			for (i = 1; i <= count; i++) {
+				if (line == "")
+					line = words[i]
+				else if (length(line) + 1 + length(words[i]) <= width)
+					line = line " " words[i]
+				else {
+					print line
+					line = words[i]
+				}
+			}
+			print line
+		}
+	'
+}
+
+ui_rescue_package_note() {
+	if [ -n "${STORAGE_RESCUE_FOREIGN_DIR:-}" ]; then
+		printf '%s' "those of the pfSense/OPNsense import are installed again"
+	else
+		printf '%s' "not installed"
+	fi
+}
+
 ui_dialog_run() {
 	mouse_arg="$(ui_dialog_mouse_arg)"
 	if [ "$UI_MODE_ACTUAL" = "whiptail" ]; then
@@ -995,7 +1027,7 @@ select_from_menu() {
 		set -- "$@" \
 			--backtitle "$UI_BACKTITLE" \
 			--title "$title" \
-			--menu "${MENU_NOTE:-Select $prompt.}" 0 0 0
+			--menu "$(ui_dialog_text "${MENU_NOTE:-Select $prompt.}")" 0 0 0
 		number=0
 		while IFS='|' read -r value label; do
 			[ -n "$value" ] || continue
@@ -1079,13 +1111,19 @@ select_from_menu() {
 
 	section "$title"
 	render_numbered_menu
-	printf '\nEnter %s number: ' "$prompt"
-	IFS= read -r choice
-	case "$choice" in
-		*[!0-9]*|"") die "Invalid $prompt selection" ;;
-	esac
-	SELECTED_VALUE="$(menu_value_at "$choice")"
-	[ -n "$SELECTED_VALUE" ] || die "Invalid $prompt selection"
+	# A stray Enter on a serial console must not end the installer. Ask again;
+	# only the end of the input is an error.
+	while :; do
+		printf '\nEnter %s number: ' "$prompt"
+		choice=""
+		IFS= read -r choice || [ -n "$choice" ] || die "Invalid $prompt selection"
+		case "$choice" in
+			*[!0-9]*|""|0*) SELECTED_VALUE="" ;;
+			*) SELECTED_VALUE="$(menu_value_at "$choice")" ;;
+		esac
+		[ -z "$SELECTED_VALUE" ] || break
+		printf 'Enter a number from 1 to %s.\n' "$count"
+	done
 	MENU_NOTE=""
 }
 
@@ -1105,7 +1143,7 @@ prompt_default() {
 }ERROR: $error"
 		[ -n "$body" ] || body="Type a new value or press Enter to keep the default."
 		dialog_status=0
-		SELECTED_INPUT="$(ui_dialog_capture --backtitle "$UI_BACKTITLE" --title "$title" --inputbox "$body" 0 0 "$default")" || dialog_status=$?
+		SELECTED_INPUT="$(ui_dialog_capture --backtitle "$UI_BACKTITLE" --title "$title" --inputbox "$(ui_dialog_text "$body")" 0 0 "$default")" || dialog_status=$?
 		case "$dialog_status" in
 			0) UI_INPUT_ACTION="submit" ;;
 			1|255)
@@ -1263,7 +1301,7 @@ ui_notice() {
 	message="$2"
 	ui_ready_marker "$title"
 	if ui_dialog_active; then
-		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "$title" --msgbox "$message" 0 0 ||
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "$title" --msgbox "$(ui_dialog_text "$message")" 0 0 ||
 			die "Notice cancelled"
 		return 0
 	fi
@@ -1329,7 +1367,7 @@ Import SHA-256: $CONFIG_IMPORT_SHA256"
 			if [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; then
 				body="$body
 Rescue: OpenWrt $STORAGE_RESCUE_SOURCE_VERSION from $STORAGE_RESCUE_SOURCE_PART; skipped=$STORAGE_RESCUE_SKIPPED
-Packages: $STORAGE_RESCUE_PACKAGE_COUNT names recorded; not installed"
+Packages: $STORAGE_RESCUE_PACKAGE_COUNT names recorded; $(ui_rescue_package_note)"
 				body="$body
 RAM warning: rescued configuration exists only in volatile memory until installation completes"
 				[ "$INSTALL_MODE" != "safe-upgrade" ] || body="$body
@@ -1383,7 +1421,7 @@ SYSTEM PARTITIONS 1 AND 2 ON $TARGET WILL BE REPLACED; VALIDATED DATA PARTITIONS
 
 ALL DATA ON $TARGET WILL BE ERASED."
 		fi
-		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Review installation" --msgbox "$body" 0 0 ||
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Review installation" --msgbox "$(ui_dialog_text "$body")" 0 0 ||
 			die "Review cancelled"
 		return 0
 	fi
@@ -1427,7 +1465,7 @@ ALL DATA ON $TARGET WILL BE ERASED."
 		{ [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; } &&
 			ui_line "Rescue: OpenWrt $STORAGE_RESCUE_SOURCE_VERSION from $STORAGE_RESCUE_SOURCE_PART; skipped=$STORAGE_RESCUE_SKIPPED"
 		{ [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; } &&
-			ui_line "Packages: $STORAGE_RESCUE_PACKAGE_COUNT names recorded; not installed"
+			ui_line "Packages: $STORAGE_RESCUE_PACKAGE_COUNT names recorded; $(ui_rescue_package_note)"
 		{ [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; } &&
 			ui_line_warning "RAM ONLY: rescued configuration is volatile until installation completes."
 		[ "$INSTALL_MODE" != "safe-upgrade" ] ||
@@ -1491,11 +1529,11 @@ ui_confirm_erase_screen() {
 		detail="Type this exact confirmation string in the next prompt:"
 	fi
 	if ui_dialog_active; then
-		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "$confirmation_title" --msgbox "$heading
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "$confirmation_title" --msgbox "$(ui_dialog_text "$heading
 
 $detail
 
-$expected" 0 0 ||
+$expected")" 0 0 ||
 			die "Confirmation cancelled"
 		return 0
 	fi
@@ -1578,7 +1616,7 @@ $log_tail"
 		body="$body
 
 Return to shell and inspect the log before retrying."
-		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Installation failed" --msgbox "$body" 0 0 2>/dev/null || true
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Installation failed" --msgbox "$(ui_dialog_text "$body")" 0 0 2>/dev/null || true
 		return 0
 	fi
 	if ui_ansi_active; then
@@ -1611,7 +1649,7 @@ ui_success_screen() {
 	message="$1"
 	ui_ready_marker "Installation success"
 	if ui_dialog_active; then
-		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Installation completed" --msgbox "$message" 0 0 ||
+		ui_dialog_run --backtitle "$UI_BACKTITLE" --title "Installation completed" --msgbox "$(ui_dialog_text "$message")" 0 0 ||
 			true
 		return 0
 	fi

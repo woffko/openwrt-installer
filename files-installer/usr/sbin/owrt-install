@@ -3720,8 +3720,8 @@ show_summary() {
 			printf '  Rescue:      OpenWrt %s from %s; skipped=%s\n' \
 			"$STORAGE_RESCUE_SOURCE_VERSION" "$STORAGE_RESCUE_SOURCE_PART" "$STORAGE_RESCUE_SKIPPED"
 		{ [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; } &&
-			printf '  Packages:    %s names recorded for reference (not installed)\n' \
-			"$STORAGE_RESCUE_PACKAGE_COUNT"
+			printf '  Packages:    %s names recorded; %s\n' \
+			"$STORAGE_RESCUE_PACKAGE_COUNT" "$(ui_rescue_package_note)"
 		{ [ "$INSTALL_MODE" = "rescue" ] || [ "$INSTALL_MODE" = "safe-upgrade" ]; } &&
 			printf '  RAM warning: rescued configuration exists only in volatile memory until install completes\n'
 		[ "$INSTALL_MODE" = "safe-upgrade" ] &&
