@@ -49,6 +49,12 @@ assert_contains "$GRUB_CONFIG" 'set gfxmode="1024x768x32,1024x768,800x600x32,800
 assert_contains "$GRUB_CONFIG" 'loadfont /boot/grub/fonts/hellforge.pf2'
 assert_contains "$GRUB_CONFIG" 'terminal_output gfxterm serial'
 assert_contains "$HYBRID_BUILD" "search --no-floppy --label OWRT_INSTALL --set=owrt_media"
+# Both the BIOS and the UEFI loader must use the installer medium as root.
+[ "$(grep -F -c "set root=\"\$owrt_media\"" "$HYBRID_BUILD")" -eq 2 ] || {
+	printf 'Both ISO boot loaders must use the installer medium as root\n' >&2
+	exit 1
+}
+assert_contains "$HYBRID_BUILD" "grub2-mbr \"\$grub_pc_dir/boot_hybrid.img\""
 assert_not_contains "$HYBRID_BUILD" "configfile (cd0)/boot/grub/grub.cfg"
 assert_not_contains "$HYBRID_BUILD" "configfile (hd0,msdos1)/boot/grub/grub.cfg"
 [ "$(sha256sum "$GRUB_FONT" | awk '{ print $1 }')" = \

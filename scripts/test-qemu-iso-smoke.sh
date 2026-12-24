@@ -2077,6 +2077,71 @@ run_local_disk_missing_smoke() {
 	log "Missing local OpenWrt disk menu smoke passed"
 }
 
+# The hybrid ISO is also written to USB drives. There the firmware starts GRUB
+# from the MBR or from the appended EFI partition, not through El Torito, and
+# the disk already holds an installed OpenWrt with the same kernel path.
+run_usb_boot_smoke() {
+	usb_mode="$1"
+	case "$usb_mode" in
+		bios) usb_boot_label="BIOS" ;;
+		uefi) usb_boot_label="UEFI" ;;
+		*) die "Unsupported USB boot mode: $usb_mode" ;;
+	esac
+
+	serial_log="$SMOKE_DIR/usb-boot-$usb_mode.log"
+	qemu_log="$SMOKE_DIR/usb-boot-$usb_mode-qemu.log"
+	monitor_socket="$SMOKE_DIR/usb-boot-$usb_mode-monitor.sock"
+	vars_copy="$SMOKE_DIR/OVMF_VARS_4M-usb-boot-$usb_mode.fd"
+	target_disk="$(prepare_local_boot_disk "$usb_mode")"
+	rm -f "$serial_log" "$qemu_log" "$monitor_socket" "$vars_copy"
+
+	set -- \
+		-machine "q35,accel=$QEMU_ACCEL" -m "$QEMU_MEMORY" -smp "$QEMU_SMP" \
+		-display none -serial "file:$serial_log" \
+		-monitor "unix:$monitor_socket,server=on,wait=off"
+	if [ "$usb_mode" = "uefi" ]; then
+		usb_ovmf_code="${OVMF_CODE:-$(find_first_file \
+			"$LOCAL_QEMU_ROOT/usr/share/OVMF/OVMF_CODE_4M.fd" \
+			"$LOCAL_QEMU_ROOT/usr/share/OVMF/OVMF_CODE.fd" \
+			/usr/share/OVMF/OVMF_CODE_4M.fd \
+			/usr/share/OVMF/OVMF_CODE.fd \
+			/usr/share/edk2/x64/OVMF_CODE.fd \
+			/usr/share/qemu/OVMF_CODE.fd || true)}"
+		usb_ovmf_vars="${OVMF_VARS:-$(find_first_file \
+			"$LOCAL_QEMU_ROOT/usr/share/OVMF/OVMF_VARS_4M.fd" \
+			"$LOCAL_QEMU_ROOT/usr/share/OVMF/OVMF_VARS.fd" \
+			/usr/share/OVMF/OVMF_VARS_4M.fd \
+			/usr/share/OVMF/OVMF_VARS.fd \
+			/usr/share/edk2/x64/OVMF_VARS.fd \
+			/usr/share/qemu/OVMF_VARS.fd || true)}"
+		[ -f "$usb_ovmf_code" ] || die "OVMF_CODE.fd not found for USB boot smoke"
+		[ -f "$usb_ovmf_vars" ] || die "OVMF_VARS.fd not found for USB boot smoke"
+		cp "$usb_ovmf_vars" "$vars_copy"
+		set -- "$@" \
+			-drive "if=pflash,format=raw,readonly=on,file=$usb_ovmf_code" \
+			-drive "if=pflash,format=raw,file=$vars_copy"
+	fi
+	set -- "$@" \
+		-device qemu-xhci,id=xhci \
+		-drive "file=$ISO_IMAGE,if=none,id=installer_usb,format=raw,readonly=on" \
+		-device "usb-storage,bus=xhci.0,drive=installer_usb,bootindex=1" \
+		-drive "file=$target_disk,format=qcow2,if=none,id=installed" \
+		-device "virtio-blk-pci,drive=installed,bootindex=2" \
+		-nic user,model=e1000 -nic user,model=e1000
+
+	log "Starting $usb_boot_label installer boot from a USB drive smoke test"
+	start_qemu_background "$QEMU_INSTALL_TIMEOUT" "$qemu_log" "$@"
+	usb_pid="$QEMU_STARTED_PID"
+	wait_for_log_marker "$serial_log" "Boot installed OpenWrt from local disk" "$usb_pid" 60
+	hmp_send_keys "$monitor_socket" up ret
+	wait_for_log_marker "$serial_log" "OWRT_INSTALLER_BROKER_OWNER=" \
+		"$usb_pid" "$QEMU_HARDWARE_WAIT"
+	hmp_command "$monitor_socket" quit
+	wait "$usb_pid" || true
+	assert_log_not_contains "$serial_log" "error: file"
+	log "$usb_boot_label installer boot from a USB drive smoke passed"
+}
+
 prepare_custom_build_usb() {
 	custom_mode="$1"
 	case "$custom_mode" in
@@ -2409,8 +2474,8 @@ run_uefi_smoke() {
 }
 
 case "$MODE" in
-	all|bios|uefi|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing) ;;
-	*) die "Usage: $0 [all|bios|uefi|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing]" ;;
+	all|bios|uefi|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing|usb-boot|usb-boot-bios|usb-boot-uefi) ;;
+	*) die "Usage: $0 [all|bios|uefi|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing|usb-boot|usb-boot-bios|usb-boot-uefi]" ;;
 esac
 
 [ -s "$ISO_IMAGE" ] || die "Hybrid ISO is missing. Run: make iso"
@@ -2418,7 +2483,7 @@ require_cmd timeout
 require_cmd grep
 require_cmd tail
 case "$MODE" in
-	all|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing)
+	all|hardware|vga|uefi-vga|graphics|serial|serial-console|serial-grub|install|storage|storage-bounded|storage-image|storage-custom|safe-upgrade|standard-upgrade|rescue|config-import|custom-build|custom-build-bios|custom-build-uefi|online|online-bios|online-uefi|local-disk|local-disk-bios|local-disk-uefi|local-disk-missing|usb-boot|usb-boot-bios|usb-boot-uefi)
 		require_cmd nc
 		;;
 esac
@@ -2476,6 +2541,8 @@ case "$MODE" in
 		run_local_disk_boot_smoke bios
 		run_local_disk_boot_smoke uefi
 		run_local_disk_missing_smoke
+		run_usb_boot_smoke bios
+		run_usb_boot_smoke uefi
 		run_hardware_flag_smoke
 		run_vga_smoke
 		run_uefi_vga_smoke
@@ -2583,6 +2650,16 @@ case "$MODE" in
 		;;
 	local-disk-missing)
 		run_local_disk_missing_smoke
+		;;
+	usb-boot)
+		run_usb_boot_smoke bios
+		run_usb_boot_smoke uefi
+		;;
+	usb-boot-bios)
+		run_usb_boot_smoke bios
+		;;
+	usb-boot-uefi)
+		run_usb_boot_smoke uefi
 		;;
 esac
 

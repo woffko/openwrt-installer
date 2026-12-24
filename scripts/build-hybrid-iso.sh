@@ -46,7 +46,7 @@ rootfs="$(find "$targets_dir" -maxdepth 1 -type f \
 [ -x "$ib_host/bin/mcopy" ] || die "ImageBuilder mcopy tool is missing"
 [ -x "$ib_host/bin/mmd" ] || die "ImageBuilder mmd tool is missing"
 [ -x "$grub_mkimage" ] || die "ImageBuilder grub-mkimage tool is missing"
-[ -s "$grub_pc_dir/boot.img" ] || die "Local GRUB BIOS modules are missing. Run: make iso-host-tools"
+[ -s "$grub_pc_dir/boot_hybrid.img" ] || die "Local GRUB BIOS modules are missing. Run: make iso-host-tools"
 [ -s "$grub_pc_dir/cdboot.img" ] || die "Local GRUB CD boot image is missing"
 [ -s "$grub_pc_dir/part_gpt.mod" ] || die "Local GRUB BIOS GPT module is missing"
 [ -s "$grub_efi_dir/part_gpt.mod" ] || die "Local GRUB UEFI GPT module is missing"
@@ -127,13 +127,18 @@ cp "$PROJECT_DIR/iso/boot/grub/grub.cfg" "$iso_root/boot/grub/grub.cfg"
 cp -a "$PROJECT_DIR/iso/boot/grub/fonts/." "$iso_root/boot/grub/fonts/"
 cp "$OUTPUT_DIR/manifest.json" "$iso_root/manifest.json"
 
+# The menu loads the kernel relative to $root. Firmware that starts GRUB from
+# the EFI partition of a USB drive, or another boot loader, sets it to a
+# different file system, so point it at the installer medium.
 # shellcheck disable=SC2016 # Expanded later by GRUB, not by the host shell.
 printf '%s\n' \
 	'search --no-floppy --label OWRT_INSTALL --set=owrt_media' \
+	'set root="$owrt_media"' \
 	'configfile ($owrt_media)/boot/grub/grub.cfg' > "$grub_bios_early_config"
 # shellcheck disable=SC2016 # Expanded later by GRUB, not by the host shell.
 printf '%s\n' \
 	'search --no-floppy --label OWRT_INSTALL --set=owrt_media' \
+	'set root="$owrt_media"' \
 	'configfile ($owrt_media)/boot/grub/grub.cfg' > "$grub_efi_early_config"
 
 # OpenWrt's minimal ISO GRUB cannot inspect another GPT/FAT disk. Build both
@@ -174,12 +179,14 @@ log "Creating the $CONFIG_PARTITION_LABEL partition image"
 make_config_partition_image "$work_dir/owrt-config.img"
 
 log "Building BIOS/UEFI hybrid ISO"
+# xorriso stores the location of the El Torito image where boot_hybrid.img reads
+# it. The plain boot.img always loads the next sector, which is the GPT header.
 run_xorrisofs \
 	-R \
 	-J \
 	-V OWRT_INSTALL \
 	-o "$iso_image" \
-	--grub2-mbr "$grub_pc_dir/boot.img" \
+	--grub2-mbr "$grub_pc_dir/boot_hybrid.img" \
 	-partition_offset 16 \
 	--mbr-force-bootable \
 	-append_partition 2 0xef "$iso_root/boot/grub/isoboot.img" \

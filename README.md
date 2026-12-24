@@ -940,6 +940,13 @@ missing-local-disk path:
 make local-disk-boot-smoke
 ```
 
+Run only the BIOS/UEFI check that starts the installer from an ISO written to a
+USB drive:
+
+```sh
+make usb-boot-smoke
+```
+
 Run the deterministic online failure/success matrix without QEMU:
 
 ```sh
