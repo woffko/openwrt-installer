@@ -31,9 +31,9 @@ There is no schema 4 hardware report for this build, so it is not a bare-metal
 storage certification. The single steps are listed in the
 [partial run on 2026-12-24](PHYSICAL_X86_STORAGE_RESCUE_TEST.md#partial-run-on-2026-12-24).
 
-Do not use v1.0-beta.3 to replace a pfSense or OPNsense firewall: its import has
-errors that are fixed in v1.0-beta.4, one of them a security problem. They are
-listed in its [release notes](docs/releases/v1.0-beta.3.md#known-issues).
+v1.0-beta.3 was withdrawn on 2026-12-25: its pfSense/OPNsense import has errors that
+are fixed in v1.0-beta.4, one of them a security problem. If you installed it, read
+its [release notes](docs/releases/v1.0-beta.3.md#known-issues).
 
 This is an MVP. It supports one LAN interface, one WAN interface, DHCP on LAN,
 DHCP/DHCPv6 clients on WAN, firewall forwarding from LAN to WAN, NAT, SSH, and
